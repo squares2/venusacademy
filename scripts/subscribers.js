@@ -452,6 +452,9 @@ const SubscribersModule = (() => {
               <textarea class="form-textarea" id="sf-notes" placeholder="${t('health_notes_placeholder')}"></textarea>
             </div>
           </div>
+          <div class="form-section-title">💲 ${t('own_prices_title')}</div>
+          <div class="text-muted" style="font-size:11px;margin:-4px 0 8px">${t('own_prices_hint')}</div>
+          <div id="sf-own-prices"></div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-ghost" onclick="Modal.close('modal-subscriber')">${t('cancel')}</button>
@@ -633,6 +636,8 @@ const SubscribersModule = (() => {
         ${detailRow(App.t('height_weight_lbl'), `${sub.height||'—'} cm / ${sub.weight||'—'} kg`)}
         ${detailRow(App.t('emergency_contact'), sub.emergency || '—')}
         ${detailRow(App.t('notes'), sub.notes || '—')}
+        ${Object.keys(sub.monthlyPrices || {}).length ? detailRow('💲 ' + App.t('own_prices_title'),
+          Object.entries(sub.monthlyPrices).map(([id, v]) => `${(_sports.find(x => x.id === id) || {}).name || '—'}: ${Currency.formatUSD(v)}`).join(' · ')) : ''}
 
         <div class="form-section-title" style="margin-top:20px">${App.t('subscription_history')}</div>
         ${subs.length ? subs.map(s => `
@@ -665,6 +670,66 @@ const SubscribersModule = (() => {
     return `<div class="detail-row"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`;
   }
 
+  /* ── Member's own monthly price (per sport) ──────────
+     subscriber.monthlyPrices = { sportId: price }. Empty = follows the sport's
+     price. When set it has priority over the sport's price everywhere
+     (new subscription, auto-renewal, Pay next period, sport price changes). */
+  function renderOwnPrices(map) {
+    const box = document.getElementById('sf-own-prices'); if (!box) return;
+    map = map || {};
+    box.innerHTML = _sports.length ? _sports.map(sp => {
+      const v = Number(map[sp.id]) > 0 ? Number(map[sp.id]) : '';
+      return `<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        <span style="flex:1">${sp.icon || '🏋️'} ${sp.name} <small class="text-muted">(${App.t('sport_price_word')} ${Currency.formatUSD(sp.price)})</small></span>
+        <div class="currency-input-wrap" style="width:140px">
+          <span class="currency-prefix">$</span>
+          <input class="form-input sf-own-price" data-sport="${sp.id}" type="number" min="0" step="0.01" value="${v}" placeholder="${sp.price ?? ''}">
+        </div>
+      </div>`;
+    }).join('') : `<p class="text-muted text-sm">${App.t('no_data')}</p>`;
+  }
+  function readOwnPrices() {
+    const out = {};
+    document.querySelectorAll('#sf-own-prices .sf-own-price').forEach(el => {
+      const v = Number(el.value);
+      if (el.value !== '' && v > 0) out[el.dataset.sport] = Math.round(v * 100) / 100;
+    });
+    return out;
+  }
+  const _monthsOf = s => Number(s.months) > 0 ? Number(s.months)
+    : (!s.startDate || !s.endDate) ? 1 : Math.max(1, Math.round(DateUtil.diffDays(s.endDate, s.startDate) / 30.44));
+  function _nextMonthStart() {
+    const d = new Date(), n = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-01`;
+  }
+  /* Own price changed → move this member's subscriptions of that sport that are
+     still unpaid and start next month or later (same conditions as a sport
+     price change). Paid / partly paid / current periods are never touched.
+     Price removed → those periods go back to the sport's price. Returns count. */
+  async function applyOwnPrices(subscriberId, oldMap, newMap) {
+    const changed = _sports.filter(sp => (Number(oldMap[sp.id]) || 0) !== (Number(newMap[sp.id]) || 0));
+    if (!changed.length) return 0;
+    const from = _nextMonthStart();
+    const snap = await _db.collection(COL.SUBSCRIPTIONS).where('subscriberId', '==', subscriberId).get();
+    const ups = [];
+    snap.docs.forEach(doc => {
+      const s = doc.data();
+      const sp = changed.find(x => x.id === s.sportId); if (!sp) return;
+      if ((Number(s.amountPaid) || 0) > 0) return;
+      if (!s.startDate || s.startDate < from) return;
+      const monthly = Number(newMap[sp.id]) > 0 ? Number(newMap[sp.id]) : (Number(sp.price) || 0);
+      const total = Math.round(monthly * _monthsOf(s) * 100) / 100;
+      if ((Number(s.totalAmount) || 0) === total) return;
+      ups.push({ ref: doc.ref, total });
+    });
+    for (let i = 0; i < ups.length; i += 400) {
+      const b = _db.batch();
+      ups.slice(i, i + 400).forEach(u => b.update(u.ref, { totalAmount: u.total, paymentMethod: 'unpaid' }));
+      await b.commit();
+    }
+    return ups.length;
+  }
+
   /* ── Form Helpers ────────────────────────────────── */
   function clearForm() {
     ['sf-name','sf-phone','sf-gender','sf-dob','sf-address','sf-email',
@@ -672,6 +737,7 @@ const SubscribersModule = (() => {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
+    renderOwnPrices({});
   }
 
   function fillForm(sub) {
@@ -686,6 +752,7 @@ const SubscribersModule = (() => {
     set('sf-height', sub.height);
     set('sf-weight', sub.weight);
     set('sf-notes', sub.notes);
+    renderOwnPrices(sub.monthlyPrices);
   }
 
   /* ── Save ────────────────────────────────────────── */
@@ -707,6 +774,7 @@ const SubscribersModule = (() => {
       height:    document.getElementById('sf-height').value,
       weight:    document.getElementById('sf-weight').value,
       notes:     document.getElementById('sf-notes').value.trim(),
+      monthlyPrices: readOwnPrices(),
       updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
     };
 
@@ -716,6 +784,10 @@ const SubscribersModule = (() => {
         const propagate = !!document.getElementById('sf-propagate')?.checked;
         await _db.collection(COL.SUBSCRIBERS).doc(_editId).update(data);
         await logActivity(_db, 'subscriber_updated', { name: data.name, id: _editId, subscriberId: _editId });
+        try {
+          const n = await applyOwnPrices(_editId, prev.monthlyPrices || {}, data.monthlyPrices);
+          if (n) Toast.success(App.t('own_prices_applied').replace('{n}', n));
+        } catch (e) { console.error('Applying own prices failed', e); Toast.error(App.t('own_prices_failed')); }
         if (propagate) {
           try {
             const n = await propagateToSubscriptions(_editId, prev.name || '', prev.phone || '', data.name, data.phone);

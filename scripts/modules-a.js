@@ -437,6 +437,7 @@ const SportsModule = (() => {
         Toast.success(r.count
           ? App.t('sport_repriced').replace('{n}',r.count).replace('{d}',DateUtil.format(r.from))
           : App.t('saved'));
+        showOwnPriceReset(data.name || old.name, data.price, r.reset);
       }catch(e){ console.error('Re-pricing subscriptions failed:', e); Toast.error(App.t('sport_reprice_failed')); }
     } else Toast.success(App.t('saved'));
     await loadData();
@@ -460,6 +461,22 @@ const SportsModule = (() => {
 
   async function repriceUnpaid(sportId, sportName, price){
     const from = nextMonthStart();
+    /* New sport price → every member's own price for THIS sport is reset (removed),
+       so everyone follows the new sport price; staff then set the new own prices
+       again where needed. Done first, so the re-pricing below covers them too.
+       Their own prices for other sports are not touched. */
+    const members = await _db.collection(COL.SUBSCRIBERS).get();
+    const reset = members.docs
+      .filter(d => Number((d.data().monthlyPrices||{})[sportId]) > 0)
+      .map(d => ({ ref: d.ref, id: d.id, name: d.data().name || '—', old: Number(d.data().monthlyPrices[sportId]) }));
+    for (let i = 0; i < reset.length; i += 400) {
+      const batch = _db.batch();
+      reset.slice(i, i+400).forEach(m => batch.update(m.ref, new firebase.firestore.FieldPath('monthlyPrices', sportId), firebase.firestore.FieldValue.delete()));
+      await batch.commit();
+    }
+    await Promise.all(reset.map(m => logActivity(_db, 'subscriber_updated', {
+      name: m.name, id: m.id, subscriberId: m.id, sport: sportName, ownPriceReset: m.old,
+    })));
     const snap = await _db.collection(COL.SUBSCRIPTIONS).where('sportId','==',sportId).get();
     const changes = [];
     snap.docs.forEach(doc=>{
@@ -479,7 +496,36 @@ const SportsModule = (() => {
       subscriber: c.s.subscriberName, subscriberId: c.s.subscriberId, sport: sportName,
       amount: c.total, paid: 0, repricedFrom: c.s.totalAmount || 0,
     })));
-    return { count: changes.length, from };
+    return { count: changes.length, from, reset };
+  }
+
+  // After a sport price change: list the members whose own price was reset, so staff can set them again
+  function showOwnPriceReset(sportName, price, reset){
+    if (!reset || !reset.length) return;
+    document.getElementById('modal-own-reset')?.remove();
+    const el = document.createElement('div');
+    el.className = 'modal-overlay'; el.id = 'modal-own-reset';
+    el.innerHTML = `
+      <div class="modal modal-sm">
+        <div class="modal-header">
+          <span class="modal-title">💲 ${App.t('own_reset_title')}</span>
+          <button class="modal-close" onclick="Modal.close('modal-own-reset')">✕</button>
+        </div>
+        <div class="modal-body">
+          <p style="margin:0 0 10px">${App.t('own_reset_msg').replace('{n}', reset.length).replace('{sport}', sportName).replace('{p}', Currency.formatUSD(price))}</p>
+          ${reset.map(m => `
+            <div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--border, rgba(255,255,255,.08))">
+              <span>${m.name}</span>
+              <span class="text-muted">${App.t('own_reset_was')} ${Currency.formatUSD(m.old)}</span>
+            </div>`).join('')}
+          <div class="text-muted" style="font-size:12px;margin-top:10px">${App.t('own_reset_hint')}</div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-primary" onclick="Modal.close('modal-own-reset')">${App.t('ok_word')}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(el);
+    Modal.open('modal-own-reset');
   }
 
   function del(id,name){
@@ -663,6 +709,7 @@ const SubscriptionsModule = (() => {
     if (hidden) hidden.value = id;
     if (input) input.value = name;
     hideSubscriberDropdown();
+    autoFillPrice(); // this member may have their own monthly price for the chosen sport
   }
 
   function hideSubscriberDropdown() {
@@ -696,12 +743,34 @@ const SubscriptionsModule = (() => {
     if (pool.some(c => c.id === prevValue)) coSel.value = prevValue;
   }
 
+  /* ── Member's own monthly price ─────────────────────
+     A subscriber may have their own monthly price per sport
+     (subscriber.monthlyPrices = { sportId: price }, set in the subscriber form).
+     It ALWAYS has priority over the sport's price: new subscriptions,
+     auto-renewals and "Pay" for the next period all use it. ── */
+  function _ownPrice(subscriberId, sportId, subscriberDoc){
+    const m = (subscriberDoc || _subscribers.find(x=>x.id===subscriberId) || {}).monthlyPrices || {};
+    const v = Number(m[sportId]);
+    return v > 0 ? v : 0;
+  }
+  function _monthlyFor(subscriberId, sport, subscriberDoc){
+    return _ownPrice(subscriberId, sport && sport.id, subscriberDoc) || (Number(sport && sport.price) || 0);
+  }
+  const _cents = n => Math.round((Number(n)||0) * 100) / 100;
+
   function autoFillPrice(){
     const spId = document.getElementById('subf-sport')?.value;
+    const subId = document.getElementById('subf-subscriber')?.value;
     const sport = _sports.find(s=>s.id===spId);
+    const note = document.getElementById('subf-own-price-note');
+    const own = sport && subId ? _ownPrice(subId, spId) : 0;
+    if(note){
+      if(own){ note.textContent = App.t('own_price_note').replace('{p}',Currency.formatUSD(own)).replace('{s}',Currency.formatUSD(sport.price)); note.classList.remove('hidden'); }
+      else { note.textContent=''; note.classList.add('hidden'); }
+    }
     if(sport){
       const pi = document.getElementById('subf-price');
-      if(pi && !pi.dataset.manual) pi.value = sport.price;
+      if(pi && !pi.dataset.manual) pi.value = own || sport.price;
     }
   }
 
@@ -758,7 +827,9 @@ const SubscriptionsModule = (() => {
       : s.renewedToId
         ? `<span class="badge" style="background:var(--bg-hover);color:var(--text-secondary)">↻ ${App.t('renewed_badge')}</span>`
         : '';
-    return `<div class="flex gap-2" style="flex-wrap:wrap">${statusBadge}${renewBadge}</div>`;
+    const own = _ownPrice(s.subscriberId, s.sportId);
+    const ownBadge = own ? `<span class="badge badge-gold" title="${App.t('own_price_badge_hint')}">💲 ${App.t('own_price_badge')} ${Currency.formatUSD(own)}</span>` : '';
+    return `<div class="flex gap-2" style="flex-wrap:wrap">${statusBadge}${renewBadge}${ownBadge}</div>`;
   }
 
   // One subscription row. opts.child → nested under a subscriber group.
@@ -1140,6 +1211,7 @@ const SubscriptionsModule = (() => {
                 <input class="form-input" id="subf-price" type="number" min="0" placeholder="0">
               </div>
               <div class="form-error-msg"></div>
+              <div class="hidden" id="subf-own-price-note" style="font-size:11px;margin-top:4px;color:var(--gold, #d4af37)"></div>
             </div>
             <div class="form-group">
               <label class="form-label">${t('amount_paid')} (USD) <span class="text-muted" style="font-weight:400;font-size:11px">${t('optional_leave_blank_unpaid')}</span></label>
@@ -1204,6 +1276,7 @@ const SubscriptionsModule = (() => {
     if (subHidden) subHidden.value = subscriberId || '';
     hideSubscriberDropdown();
     _newId = _db.collection(COL.SUBSCRIPTIONS).doc().id; // fixed id for this form → a repeated save can never create a duplicate
+    autoFillPrice();
     bindDateAutoCalc();
     calcEnd();
     _resetSaveBtn();
@@ -1375,6 +1448,33 @@ const SubscriptionsModule = (() => {
     const editId = _editId;
     const id = editId || _newId || _db.collection(COL.SUBSCRIPTIONS).doc().id;
     const before = editId ? _all.find(x=>x.id===editId) : null;
+
+    /* Already-paid period + higher monthly price (e.g. paid $35, price now $40):
+       the paid period is NOT touched (otherwise $5 became owed for it and a
+       "$5 received" WhatsApp message went out). The new price goes to this
+       member's later periods of the same sport that are still unpaid. */
+    let laterRepriced = null;
+    const bTotal = Number(before?.totalAmount)||0, bPaid = Number(before?.amountPaid)||0;
+    if (before && bTotal > 0 && bPaid >= bTotal && totalAmount > bPaid) {
+      const monthly = Math.round(totalAmount / (Number(data.months)||1) * 100) / 100;
+      data.totalAmount = bTotal;
+      data.amountPaid = bPaid;
+      data.paymentMethod = 'paid';
+      const end = before.endDate || data.endDate || '';
+      const later = _all.filter(x => x.id !== id && _subKey(x) === _subKey(before) && x.sportId === data.sportId
+        && (x.startDate||'') >= end && !((Number(x.amountPaid)||0) > 0));
+      laterRepriced = later.length;
+      if (later.length) {
+        const batch = _db.batch();
+        later.forEach(x => {
+          const total = Math.round(monthly * (Number(x.months) || monthsBetween(x.startDate, x.endDate)) * 100) / 100;
+          batch.update(_db.collection(COL.SUBSCRIPTIONS).doc(x.id), { totalAmount: total, paymentMethod: 'unpaid' });
+          Object.assign(x, { totalAmount: total, paymentMethod: 'unpaid' });
+          _computeStatus(x);
+        });
+        batch.commit().catch(e => console.error('Moving later periods to the new price failed', e));
+      }
+    }
     let write;
     try{
       if(editId){
@@ -1401,7 +1501,8 @@ const SubscriptionsModule = (() => {
         if((data.amountPaid||0)>0 && typeof WaQueue!=='undefined') WaQueue.onPayment(_db,{...data,id},data.amountPaid);
         logActivity(_db,'subscription_added',{subscriber:data.subscriberName,subscriberId:data.subscriberId,sport:data.sportName,amount:data.totalAmount,paid:data.amountPaid});
       }
-      Toast.success(App.t('saved'));
+      if(laterRepriced!==null) Toast.show(App.t('paid_period_kept').replace('{p}',Currency.formatUSD(data.totalAmount)).replace('{n}',laterRepriced),'success',6000);
+      else Toast.success(App.t('saved'));
       if(document.getElementById('subs-tbody')) loadData().catch(()=>{});
     }).catch(e => {
       console.error('Subscription save failed', e);
@@ -1474,7 +1575,7 @@ const SubscriptionsModule = (() => {
       coachId: prev.coachId || null,
       coachName: coach ? coach.name : (prev.coachName || null),
       coachCommission: coach ? (coach.commission || 0) : (prev.coachCommission || 0),
-      totalAmount: (Number(sport.price) || 0) * months,
+      totalAmount: _cents((Number(sport.price) || 0) * months), // replaced below by the member's own price if they have one
       amountPaid: 0,
       paymentMethod: 'unpaid',
       startDate,
@@ -1495,6 +1596,7 @@ const SubscriptionsModule = (() => {
       // Another device already handled it, or it was switched off meanwhile.
       if (!p || !p.autoRenew || p.renewedToId) return false;
       if (!subSnap.exists) { tx.update(prevRef, { autoRenew: false }); return false; }
+      data.totalAmount = _cents(_monthlyFor(prev.subscriberId, sport, subSnap.data()) * months);
       tx.set(newRef, data);
       tx.update(prevRef, { autoRenew: false, renewedToId: newRef.id });
       return true;
@@ -1551,7 +1653,7 @@ const SubscriptionsModule = (() => {
     const months = Number(s.months) || monthsBetween(s.startDate, s.endDate);
     const startDate = s.endDate;
     const endDate = DateUtil.addMonths(startDate, months);
-    const total = (Number(sport.price) || 0) * months;
+    const total = _cents(_monthlyFor(s.subscriberId, sport) * months);
     Modal.confirm({title:App.t('record_payment_title'),
       message:`${App.t('confirm_payment_of')} <strong>${Currency.formatUSD(total)}</strong> ${App.t('for_member')} <strong>${s.subscriberName||''}</strong><br>
         <span style="font-size:12px;color:var(--text-muted)">${App.t('pay_next_period')}: ${DateUtil.format(startDate)} → ${DateUtil.format(endDate)}</span>`,
@@ -2091,7 +2193,7 @@ const SubscriptionsModule = (() => {
       const months = monthsOf(x);
       const startDate = x.endDate;
       return { s: x, sport, months, startDate, endDate: DateUtil.addMonths(startDate, months),
-               total: (Number(sport.price) || 0) * months };
+               total: _cents(_monthlyFor(x.subscriberId, sport) * months) };
     }).filter(Boolean);
     const skipped = all.length - items.length - nexts.length;
     if (!items.length && !nexts.length) return Toast.info(App.t('bulk_pay_none'));

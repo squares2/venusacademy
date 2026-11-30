@@ -26,6 +26,7 @@ const STATIC_ASSETS = [
   './scripts/course.js',
   './scripts/backup.js',
   './scripts/whatsapp.js',
+  './scripts/finance.js',
   './scripts/subscribers.js',
   './scripts/modules-a.js',
   './scripts/modules-b.js',
