@@ -1,6 +1,21 @@
 // Runs inside web.whatsapp.com. When the extension has opened a chat for a
 // queued message, waits for the text to load, presses Send, confirms it left,
 // and reports back to the Venus app.
+
+// Before the extension opens the next chat (a full page navigation), wait for
+// the last message to leave (clock icon gone) and flag the page so wa-main.js
+// suppresses WhatsApp's "Leave site? Changes you made may not be saved." prompt.
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || msg.type !== 'wa:prepare') return;
+  (async () => {
+    const pending = () => !!document.querySelector('div.message-out span[data-icon="msg-time"]');
+    for (let i = 0; i < 50 && pending(); i++) await new Promise(r => setTimeout(r, 500));
+    document.documentElement.dataset.venusNav = '1';
+    sendResponse({ ok: true });
+  })();
+  return true;
+});
+
 (async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const { venusJob: job } = await chrome.storage.local.get('venusJob');

@@ -9,6 +9,17 @@ async function getWaTab() {
   return chrome.tabs.create({ url: WA_ORIGIN, active: false, pinned: true });
 }
 
+// Ask wa.js in the open WhatsApp tab to get ready for navigation. If the tab is
+// still loading (no wa.js yet) there is nothing to wait for.
+function prepareTab(tabId) {
+  return new Promise(res => {
+    const done = setTimeout(res, 30000);
+    chrome.tabs.sendMessage(tabId, { type: 'wa:prepare' })
+      .then(() => { clearTimeout(done); res(); })
+      .catch(() => { clearTimeout(done); res(); });
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
 
@@ -22,14 +33,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       try {
         const tab = await getWaTab();
+        // answer the app right away (it only waits 10 s for this reply);
+        // the real outcome arrives later as wa:result
+        sendResponse({ ok: true });
+        // let the previous message finish leaving the phone and switch off
+        // WhatsApp's "Leave site?" prompt before we navigate the tab
+        await prepareTab(tab.id);
         await chrome.storage.local.set({
           venusJob: { jobId: msg.jobId, phone: msg.phone, appTabId: sender.tab && sender.tab.id, createdAt: Date.now() },
         });
         const url = `${WA_ORIGIN}send?phone=${encodeURIComponent(msg.phone)}&text=${encodeURIComponent(msg.text || '')}`;
         await chrome.tabs.update(tab.id, { url });
-        sendResponse({ ok: true });
       } catch (e) {
-        sendResponse({ ok: false, error: String((e && e.message) || e) });
+        try { sendResponse({ ok: false, error: String((e && e.message) || e) }); } catch (_) {}
+        if (sender.tab) chrome.tabs.sendMessage(sender.tab.id, { type: 'wa:result', jobId: msg.jobId, status: 'failed', error: String((e && e.message) || e) }).catch(() => {});
       }
     })();
     return true;
