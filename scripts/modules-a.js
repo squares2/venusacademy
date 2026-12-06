@@ -131,6 +131,41 @@ const CoachesModule = (() => {
     _sports = spSnap.docs.map(d => ({id:d.id,...d.data()}));
     document.getElementById('coach-count').textContent = `${_all.length} ${App.t(_all.length===1?'coach_singular':'coach_plural')}`;
     renderGrid(filteredCoaches()); // keep the current search after saves/deletes
+    syncPublicCoaches(); // background — never blocks the page
+  }
+
+  // ── Public website mirror ─────────────────────────────
+  // The public site (site/) must not read `coaches` (phone, salary, commission…).
+  // We keep a sanitized copy in `public_coaches`: name + sport schedule only.
+  // Runs after every load/save/delete; writes only what actually changed.
+  // key-order-independent JSON, so Firestore's field ordering never looks like a change
+  const _stable = v => Array.isArray(v) ? '[' + v.map(_stable).join(',') + ']'
+    : (v && typeof v === 'object') ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + _stable(v[k])).join(',') + '}'
+    : JSON.stringify(v);
+  async function syncPublicCoaches() {
+    try {
+      const pubCol = _db.collection('public_coaches');
+      const pubSnap = await pubCol.get();
+      const existing = {};
+      pubSnap.docs.forEach(d => { existing[d.id] = _stable(d.data()); });
+      const batch = _db.batch();
+      let n = 0;
+      _all.forEach(c => {
+        const data = {
+          name: c.name || '',
+          specialties: (c.specialties || []).map(sp => {
+            const sport = _sports.find(s => s.id === sp.sportId);
+            return { sportId: sp.sportId || '', sportName: sp.sportName || sport?.name || '',
+                     sportNameAr: sport?.nameAr || '', icon: sport?.icon || '',
+                     days: sp.days || [], time: sp.time || '' };
+          }),
+        };
+        if (existing[c.id] !== _stable(data)) { batch.set(pubCol.doc(c.id), data); n++; }
+        delete existing[c.id];
+      });
+      Object.keys(existing).forEach(id => { batch.delete(pubCol.doc(id)); n++; });
+      if (n) await batch.commit();
+    } catch (e) { console.warn('public_coaches sync skipped:', e && e.message); }
   }
 
   function filteredCoaches() {

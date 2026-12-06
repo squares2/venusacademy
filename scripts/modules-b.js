@@ -587,6 +587,10 @@ const POSModule = (() => {
                     <option value="apparel">👕 ${App.t('cat_apparel')}</option><option value="other">📦 ${App.t('cat_other')}</option>
                   </select>
                 </div>
+                <div class="form-group"><label class="form-label">${App.t('description_word')}</label>
+                  <textarea class="form-textarea" id="pf-desc" rows="3" maxlength="600" placeholder="${App.t('pf_desc_ph')}"></textarea>
+                  <div class="form-hint" style="font-size:12px;color:var(--text-muted);margin-top:4px">🌐 ${App.t('pf_desc_hint')}</div>
+                </div>
               </div>
               <div class="modal-footer">
                 <button class="btn btn-ghost" onclick="Modal.close('modal-product')">${App.t('cancel')}</button>
@@ -611,7 +615,7 @@ const POSModule = (() => {
     el.innerHTML=`<div class="table-scroll"><table class="inv-table" style="width:100%"><thead><tr><th></th><th>${App.t('name_generic')}</th><th>${App.t('category')}</th><th>${App.t('price_generic')}</th><th>${App.t('stock')}</th><th>${App.t('actions')}</th></tr></thead><tbody>${
       _products.map(p=>`<tr>
         <td><span class="inv-thumb" data-cat="${_esc(p.category||'other')}" onclick="POSModule.openEditProduct('${p.id}')">${p.image?`<img src="${p.image}" alt="">`:catIcon(p.category)}</span></td>
-        <td><b>${_esc(p.name)}</b></td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td><td>${p.stock??'∞'}</td>
+        <td><b>${_esc(p.name)}</b>${p.description?`<div style="font-size:12px;color:var(--text-muted);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${_esc(p.description)}">${_esc(p.description)}</div>`:''}</td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td><td>${p.stock??'∞'}</td>
         <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" title="${App.t('edit')}" onclick="POSModule.openEditProduct('${p.id}')">✏️</button>
             <button class="btn btn-danger btn-sm" onclick="POSModule.delProduct('${p.id}','${_esc(p.name).replace(/'/g,"\\'")}')">🗑</button></td></tr>`).join('')
     }</tbody></table></div>`;
@@ -660,6 +664,7 @@ const POSModule = (() => {
     document.getElementById('pf-price').value=p.priceUsd??'';
     document.getElementById('pf-stock').value=p.stock??'';
     document.getElementById('pf-cat').value=p.category||'water';
+    document.getElementById('pf-desc').value=p.description||'';
     _pfImage=p.image||''; _showImage();
   }
   function openAddProduct(){_editProdId=null;_fillProductForm();document.getElementById('prod-modal-title').textContent=App.t('add_product_title');Modal.open('modal-product');}
@@ -669,7 +674,7 @@ const POSModule = (() => {
   }
   async function saveProduct(){
     if(!Validate.form([{id:'pf-name',rules:['required'],label:App.t('name_generic')},{id:'pf-price',rules:['required'],label:App.t('price_generic')}]))return;
-    const data={name:document.getElementById('pf-name').value.trim(),priceUsd:Number(document.getElementById('pf-price').value)||0,stock:Number(document.getElementById('pf-stock').value)||null,category:document.getElementById('pf-cat').value,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
+    const data={name:document.getElementById('pf-name').value.trim(),priceUsd:Number(document.getElementById('pf-price').value)||0,stock:Number(document.getElementById('pf-stock').value)||null,category:document.getElementById('pf-cat').value,description:document.getElementById('pf-desc').value.trim(),updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
     try{
       if(!_editProdId){ if(_pfImage) data.image=_pfImage; data.createdAt=firebase.firestore.FieldValue.serverTimestamp(); await _db.collection(COL.PRODUCTS).add(data); }
       else{ data.image=_pfImage||firebase.firestore.FieldValue.delete(); await _db.collection(COL.PRODUCTS).doc(_editProdId).update(data); }
@@ -1381,6 +1386,7 @@ const SettingsModule = (() => {
     if(tab==='gym'){
       let gymData = {};
       try{const d=await _db.collection(COL.SETTINGS).doc('global').get();if(d.exists)gymData=d.data();}catch(e){}
+      publishGymInfo(gymData); // keep the public website's contact info in step (background)
       content.innerHTML=`
         <div class="settings-card">
           <div class="settings-card-title">🏋️ ${App.t('gym_info')}</div>
@@ -1450,9 +1456,23 @@ const SettingsModule = (() => {
     }
   }
 
+  // ── Public website contact info ──
+  // settings/global also holds private keys (WhatsApp tokens…), so the public site
+  // reads only this copy: public_site/info = name, phone, address, WhatsApp number.
+  async function publishGymInfo(g){
+    const data={gymName:g.gymName||'',phone:g.gymPhone||'',address:g.gymAddress||'',whatsapp:g.whatsappNumber||''};
+    try{
+      const ref=_db.collection('public_site').doc('info');
+      const cur=await ref.get();
+      const c=cur.exists?cur.data():{};
+      if(Object.keys(data).some(k=>(c[k]||'')!==data[k])) await ref.set(data,{merge:true});
+    }catch(e){console.warn('public_site sync skipped:',e&&e.message);}
+  }
+
   async function saveGym(){
     try{
       await _db.collection(COL.SETTINGS).doc('global').set({gymName:document.getElementById('set-gym-name')?.value||'',gymPhone:document.getElementById('set-gym-phone')?.value||'',gymAddress:document.getElementById('set-gym-address')?.value||'',whatsappNumber:document.getElementById('set-gym-wa')?.value||'',updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});
+      publishGymInfo({gymName:document.getElementById('set-gym-name')?.value||'',gymPhone:document.getElementById('set-gym-phone')?.value||'',gymAddress:document.getElementById('set-gym-address')?.value||'',whatsappNumber:document.getElementById('set-gym-wa')?.value||''});
       Toast.success(App.t('saved'));
     }catch(e){Toast.error(App.t('error_generic'));}
   }

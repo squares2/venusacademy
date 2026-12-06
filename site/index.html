@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" data-theme="gold">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Venus Academy — Gym, Shop & Nutrition</title>
+  <meta name="description" content="Venus Academy — sports programs, coaches' weekly schedule, nutrition & diet system, and the Venus shop with live prices.">
+  <meta name="theme-color" content="#0B0B0F">
+  <meta property="og:title" content="Venus Academy">
+  <meta property="og:description" content="Train, eat and shop the Venus way. Live prices, programs & schedule.">
+  <meta property="og:image" content="../assets/icon-512.webp">
+  <link rel="icon" href="../assets/icon-192.webp">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700;800&family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css?v=2">
+  <script>
+    // Apply saved theme/language before first paint (no flash)
+    (function(){try{
+      var t=localStorage.getItem('venus_site_theme'); if(t) document.documentElement.setAttribute('data-theme',t);
+      var l=localStorage.getItem('venus_site_lang'); if(l==='ar'){document.documentElement.lang='ar';document.documentElement.dir='rtl';}
+    }catch(e){}})();
+  </script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-wa" viewBox="0 0 24 24"><path fill="currentColor" d="M17.5 14.4c-.3-.1-1.7-.8-2-.9-.3-.1-.5-.1-.7.1-.2.3-.8.9-.9 1.1-.2.2-.3.2-.6.1-.3-.1-1.2-.5-2.3-1.4-.9-.8-1.4-1.7-1.6-2-.2-.3 0-.5.1-.6l.4-.5c.2-.2.2-.3.3-.5.1-.2.1-.4 0-.5l-.9-2.2c-.2-.6-.5-.5-.7-.5h-.6c-.2 0-.5.1-.8.4-.3.3-1 1-1 2.4s1.1 2.8 1.2 3c.1.2 2.1 3.2 5.1 4.5.7.3 1.3.5 1.7.6.7.2 1.4.2 1.9.1.6-.1 1.7-.7 1.9-1.4.2-.7.2-1.3.2-1.4-.1-.1-.3-.2-.6-.3zM12 21.8c-1.8 0-3.5-.5-5-1.4l-.4-.2-3.7 1 1-3.6-.2-.4A9.8 9.8 0 0 1 2.2 12C2.2 6.6 6.6 2.2 12 2.2c2.6 0 5.1 1 6.9 2.9a9.7 9.7 0 0 1 2.9 6.9c0 5.4-4.4 9.8-9.8 9.8zm8.4-18.2A11.8 11.8 0 0 0 12 0C5.5 0 .2 5.3.2 11.9c0 2.1.5 4.1 1.6 5.9L.1 24l6.3-1.7c1.7.9 3.7 1.4 5.6 1.4 6.6 0 11.9-5.3 11.9-11.9 0-3.2-1.2-6.2-3.5-8.4z"/></symbol></svg>
+
+  <!-- ══════════ HEADER ══════════ -->
+  <header class="hdr" id="hdr">
+    <div class="wrap hdr-in">
+      <a href="#top" class="brand" aria-label="Venus Academy">
+        <img src="../assets/icon-192.webp" alt="" width="38" height="38">
+        <span class="brand-txt"><b>VENUS</b><small data-i18n="brand_sub">ACADEMY</small></span>
+      </a>
+      <nav class="nav" id="nav">
+        <a href="#shop" data-i18n="nav_shop">Shop</a>
+        <a href="#programs" data-i18n="nav_programs">Programs</a>
+        <a href="#schedule" data-i18n="nav_schedule" class="nav-sched">Schedule</a>
+        <a href="#diet" data-i18n="nav_diet">Nutrition</a>
+        <a href="#contact" data-i18n="nav_contact">Contact</a>
+      </nav>
+      <div class="hdr-tools">
+        <button class="tool-btn cart-btn" id="cartBtn" aria-label="Order list" onclick="Site.openCart()">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+          <span class="cart-count" id="cartCount" hidden>0</span>
+        </button>
+        <div class="theme-wrap">
+          <button class="tool-btn" id="themeBtn" aria-label="Theme" onclick="Site.toggleThemeMenu(event)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.84-.44-1.13-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.67h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg>
+          </button>
+          <div class="theme-menu" id="themeMenu" role="menu">
+            <button data-theme-pick="gold"><i style="--a:#C9A84C;--b:#0B0B0F"></i><span data-i18n="th_gold">Royal Gold</span></button>
+            <button data-theme-pick="light"><i style="--a:#A8792A;--b:#FAF6EE"></i><span data-i18n="th_light">Ivory Light</span></button>
+            <button data-theme-pick="crimson"><i style="--a:#FF3B4E;--b:#0F0A0C"></i><span data-i18n="th_crimson">Crimson Power</span></button>
+            <button data-theme-pick="ocean"><i style="--a:#2EC4E6;--b:#07111A"></i><span data-i18n="th_ocean">Ocean Pulse</span></button>
+          </div>
+        </div>
+        <button class="tool-btn lang-btn" id="langBtn" onclick="Site.toggleLang()">ع</button>
+        <button class="tool-btn menu-btn" id="menuBtn" aria-label="Menu" onclick="Site.toggleMenu()">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- ══════════ HERO ══════════ -->
+    <section class="hero">
+      <div class="hero-bg" aria-hidden="true">
+        <div class="orb o1"></div><div class="orb o2"></div><div class="grid-lines"></div>
+        <div class="ring r1"></div><div class="ring r2"></div><div class="ring r3"></div>
+      </div>
+      <div class="wrap hero-in">
+        <div class="hero-copy reveal">
+          <span class="eyebrow"><i class="dot"></i><span data-i18n="hero_eyebrow">Now open · Join the academy</span></span>
+          <h1>
+            <span data-i18n="hero_l1">Train strong.</span>
+            <span class="shine" data-i18n="hero_l2">Live golden.</span>
+          </h1>
+          <p class="lead" data-i18n="hero_lead">Venus Academy brings expert coaches, real nutrition plans and a fully stocked shop under one roof. Browse live prices below and order in one tap on WhatsApp.</p>
+          <div class="hero-cta">
+            <a href="#shop" class="btn btn-primary">
+              <span data-i18n="cta_shop">Browse the shop</span>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" class="flip-rtl"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+            </a>
+            <a class="btn btn-ghost wa-link" data-wa="hello" href="#" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><use href="#i-wa"/></svg>
+              <span data-i18n="cta_wa">Chat with us</span>
+            </a>
+          </div>
+          <div class="stats">
+            <div class="stat"><b data-count="products">0</b><span data-i18n="st_products">Products</span></div>
+            <div class="stat"><b data-count="sports">0</b><span data-i18n="st_sports">Programs</span></div>
+            <div class="stat"><b data-count="coaches">0</b><span data-i18n="st_coaches">Coaches</span></div>
+            <div class="stat"><b>7/7</b><span data-i18n="st_support">WhatsApp support</span></div>
+          </div>
+        </div>
+        <div class="hero-card reveal" aria-hidden="true">
+          <div class="hc-top"><span data-i18n="hc_title">Today at Venus</span><i class="live"><span data-i18n="live">LIVE</span></i></div>
+          <div class="hc-list" id="heroToday"></div>
+          <div class="hc-foot"><span data-i18n="hc_foot">Prices update the moment the gym changes them.</span></div>
+        </div>
+      </div>
+      <a href="#shop" class="scroll-cue" aria-label="Scroll"><span></span></a>
+    </section>
+
+    <!-- ══════════ SHOP (main section) ══════════ -->
+    <section class="sec shop" id="shop">
+      <div class="wrap">
+        <div class="sec-head reveal">
+          <span class="kicker" data-i18n="shop_kicker">The Venus Shop</span>
+          <h2 data-i18n="shop_title">Everything you need, <em>priced live</em></h2>
+          <p data-i18n="shop_sub">Supplements, drinks, gear and apparel — the same prices you pay at the counter. Add items to your list and send the order on WhatsApp.</p>
+        </div>
+
+        <div class="shop-bar" id="shopBar">
+          <div class="search">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="q" type="search" autocomplete="off" data-i18n-ph="search_ph" placeholder="Search products…">
+          </div>
+          <div class="chips" id="cats" role="tablist"></div>
+          <select id="sort" class="sort" aria-label="Sort">
+            <option value="name" data-i18n="sort_name">Sort: A → Z</option>
+            <option value="low" data-i18n="sort_low">Price: low → high</option>
+            <option value="high" data-i18n="sort_high">Price: high → low</option>
+          </select>
+        </div>
+
+        <div class="grid products" id="products">
+          <!-- skeletons -->
+          <div class="card sk"></div><div class="card sk"></div><div class="card sk"></div><div class="card sk"></div>
+          <div class="card sk"></div><div class="card sk"></div><div class="card sk"></div><div class="card sk"></div>
+        </div>
+        <p class="empty" id="prodEmpty" hidden data-i18n="no_products">No products match your search.</p>
+        <p class="data-note" id="dataNote" hidden></p>
+      </div>
+    </section>
+
+    <!-- ══════════ PROGRAMS (sports) ══════════ -->
+    <section class="sec programs" id="programs">
+      <div class="wrap">
+        <div class="sec-head reveal">
+          <span class="kicker" data-i18n="prog_kicker">The Academy</span>
+          <h2 data-i18n="prog_title">Programs built for <em>every goal</em></h2>
+          <p data-i18n="prog_sub">Pick your sport, train with a dedicated coach and pay one simple monthly fee.</p>
+        </div>
+        <div class="grid sports" id="sports">
+          <div class="card sk tall"></div><div class="card sk tall"></div><div class="card sk tall"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ SCHEDULE ══════════ -->
+    <section class="sec schedule" id="schedule" hidden>
+      <div class="wrap">
+        <div class="sec-head reveal">
+          <span class="kicker" data-i18n="sch_kicker">Weekly timetable</span>
+          <h2 data-i18n="sch_title">Find your <em>session</em></h2>
+          <p data-i18n="sch_sub">Every class, every coach, every day of the week.</p>
+        </div>
+        <div class="days" id="days" role="tablist"></div>
+        <div class="sessions" id="sessions"></div>
+      </div>
+    </section>
+
+    <!-- ══════════ DIET SYSTEM ══════════ -->
+    <section class="sec diet" id="diet">
+      <div class="wrap">
+        <div class="sec-head reveal">
+          <span class="kicker" data-i18n="diet_kicker">Nutrition system</span>
+          <h2 data-i18n="diet_title">Results are made <em>in the kitchen</em> too</h2>
+          <p data-i18n="diet_sub">Every member can get a personal meal plan designed around their body, schedule and goal — then followed up by their coach.</p>
+        </div>
+
+        <div class="steps">
+          <div class="step reveal"><b>01</b><h3 data-i18n="d1_t">Assessment</h3><p data-i18n="d1_p">Weight, body shape, routine and food preferences — we start from you.</p></div>
+          <div class="step reveal"><b>02</b><h3 data-i18n="d2_t">Personal plan</h3><p data-i18n="d2_p">A day-by-day meal plan with portions, matched to your training.</p></div>
+          <div class="step reveal"><b>03</b><h3 data-i18n="d3_t">Workout pairing</h3><p data-i18n="d3_p">Your coach links the plan to a workout program for faster results.</p></div>
+          <div class="step reveal"><b>04</b><h3 data-i18n="d4_t">Follow-up</h3><p data-i18n="d4_p">Regular check-ins and adjustments until you hit your target.</p></div>
+        </div>
+
+        <div class="goals reveal">
+          <div class="goal-tabs" id="goalTabs">
+            <button class="on" data-goal="cut" data-i18n="g_cut">Fat loss</button>
+            <button data-goal="bulk" data-i18n="g_bulk">Muscle gain</button>
+            <button data-goal="fit" data-i18n="g_fit">Healthy lifestyle</button>
+          </div>
+          <div class="goal-body">
+            <div class="macros" id="macros"></div>
+            <div class="plate" id="plate"></div>
+          </div>
+          <div class="goal-cta">
+            <p data-i18n="diet_note">Sample day for illustration — your real plan is built personally by your coach.</p>
+            <a class="btn btn-primary wa-link" data-wa="diet" href="#" target="_blank" rel="noopener" data-i18n="diet_cta">Get my personal plan</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════ WHY ══════════ -->
+    <section class="sec why">
+      <div class="wrap why-grid">
+        <div class="why-item reveal"><span class="why-ic">🏆</span><h3 data-i18n="w1_t">Certified coaches</h3><p data-i18n="w1_p">Coaches dedicated to your sport, at fixed weekly times.</p></div>
+        <div class="why-item reveal"><span class="why-ic">🥗</span><h3 data-i18n="w2_t">Real nutrition</h3><p data-i18n="w2_p">Personal meal plans — not generic printouts.</p></div>
+        <div class="why-item reveal"><span class="why-ic">💳</span><h3 data-i18n="w3_t">Clear pricing</h3><p data-i18n="w3_p">One monthly fee per program. No hidden costs.</p></div>
+        <div class="why-item reveal"><span class="why-ic">💬</span><h3 data-i18n="w4_t">Always reachable</h3><p data-i18n="w4_p">Questions, orders, bookings — one WhatsApp away.</p></div>
+      </div>
+    </section>
+
+    <!-- ══════════ CONTACT ══════════ -->
+    <section class="sec contact" id="contact">
+      <div class="wrap">
+        <div class="contact-card reveal">
+          <div class="cc-left">
+            <span class="kicker" data-i18n="ct_kicker">Get in touch</span>
+            <h2 data-i18n="ct_title">Ready to start? <em>Let's talk.</em></h2>
+            <p data-i18n="ct_sub">Send a message to the owner directly — ask about programs, prices or place an order.</p>
+            <a class="btn btn-wa wa-link" data-wa="hello" href="#" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><use href="#i-wa"/></svg>
+              <span data-i18n="ct_btn">Message on WhatsApp</span>
+            </a>
+          </div>
+          <div class="cc-right">
+            <div class="owner">
+              <div class="avatar" id="ownerInitials">MN</div>
+              <div><small data-i18n="ct_owner">Owner</small><b id="ownerName">Mostafa Naser</b></div>
+            </div>
+            <ul class="info" id="contactInfo"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ftr">
+    <div class="wrap ftr-in">
+      <div class="brand small"><img src="../assets/icon-192.webp" alt="" width="28" height="28"><span class="brand-txt"><b>VENUS</b><small data-i18n="brand_sub">ACADEMY</small></span></div>
+      <p>© <span id="yr"></span> Venus Academy · <span data-i18n="rights">All rights reserved.</span></p>
+      <div class="socials" id="socials"></div>
+    </div>
+  </footer>
+
+  <!-- Floating WhatsApp -->
+  <a class="wa-float wa-link" data-wa="hello" href="#" target="_blank" rel="noopener" aria-label="WhatsApp">
+    <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor"><use href="#i-wa"/></svg>
+    <span class="wa-tip" data-i18n="wa_tip">Chat with Mostafa</span>
+  </a>
+
+  <!-- Order list drawer -->
+  <div class="drawer-bg" id="drawerBg" onclick="Site.closeCart()"></div>
+  <aside class="drawer" id="drawer" aria-label="Order list">
+    <div class="dr-head">
+      <h3 data-i18n="cart_title">Your order list</h3>
+      <button class="tool-btn" onclick="Site.closeCart()" aria-label="Close">✕</button>
+    </div>
+    <div class="dr-body" id="cartBody"></div>
+    <div class="dr-foot">
+      <div class="dr-total"><span data-i18n="cart_total">Estimated total</span><b id="cartTotal">$0</b></div>
+      <a class="btn btn-wa wide" id="cartSend" href="#" target="_blank" rel="noopener">
+        <span data-i18n="cart_send">Send order on WhatsApp</span>
+      </a>
+      <button class="link-btn" onclick="Site.clearCart()" data-i18n="cart_clear">Clear list</button>
+    </div>
+  </aside>
+
+  <!-- Product details -->
+  <div class="pm" id="pm" role="dialog" aria-modal="true" aria-labelledby="pmTitle"><div class="pm-box" id="pmBox"></div></div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+  <script src="../scripts/firebase-config.js"></script>
+  <script src="site-config.js?v=1"></script>
+  <script src="site.js?v=3"></script>
+</body>
+</html>
