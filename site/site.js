@@ -15,7 +15,7 @@ const Site = (() => {
   // ── Translations ──────────────────────────────────
   const I18N = {
     en: {
-      brand_sub: 'ACADEMY', nav_shop: 'Shop', nav_programs: 'Programs', nav_schedule: 'Schedule', nav_diet: 'Nutrition', nav_contact: 'Contact',
+      brand_sub: 'ACADEMY', nav_shop: 'Shop', nav_programs: 'Programs', nav_schedule: 'Schedule', nav_coaches: 'Coaches', nav_diet: 'Nutrition', nav_contact: 'Contact',
       th_gold: 'Royal Gold', th_light: 'Ivory Light', th_crimson: 'Crimson Power', th_ocean: 'Ocean Pulse',
       hero_eyebrow: 'Now open · Join the academy', hero_l1: 'Train strong.', hero_l2: 'Live golden.',
       hero_lead: 'Venus Academy brings expert coaches, real nutrition plans and a fully stocked shop under one roof. Browse live prices below and order in one tap on WhatsApp.',
@@ -31,6 +31,7 @@ const Site = (() => {
       prog_kicker: 'The Academy', prog_title: 'Programs built for <em>every goal</em>',
       prog_sub: 'Pick your sport, train with a dedicated coach and pay one simple monthly fee.',
       per_month: '/ month', join: 'Join', no_sports: 'Programs will be listed here soon.', sport_desc: 'Train with our coaches in a motivating atmosphere.',
+      co_kicker: 'Meet the team', co_title: 'Our <em>coaches</em>', co_sub: 'Experienced coaches who train you, guide your diet and follow your progress.', co_book: 'Train with {c}', wa_coach: 'Hello! I would like to train with coach {c}. What are the available times?', co_sessions: '{n} sessions / week', co_flexible: 'Times on request', coach_word: 'Coach',
       sch_kicker: 'Weekly timetable', sch_title: 'Find your <em>session</em>', sch_sub: 'Every class, every coach, every day of the week.',
       today: 'Today', no_sessions: 'No sessions on this day — rest & recover 💤', with_coach: 'with {c}',
       day_sun: 'Sun', day_mon: 'Mon', day_tue: 'Tue', day_wed: 'Wed', day_thu: 'Thu', day_fri: 'Fri', day_sat: 'Sat',
@@ -61,7 +62,7 @@ const Site = (() => {
       wa_order: 'Hello Venus Academy! I would like to order:', wa_total: 'Estimated total',
     },
     ar: {
-      brand_sub: 'أكاديمي', nav_shop: 'المتجر', nav_programs: 'البرامج', nav_schedule: 'الجدول', nav_diet: 'التغذية', nav_contact: 'تواصل',
+      brand_sub: 'أكاديمي', nav_shop: 'المتجر', nav_programs: 'البرامج', nav_schedule: 'الجدول', nav_coaches: 'المدربون', nav_diet: 'التغذية', nav_contact: 'تواصل',
       th_gold: 'ذهبي ملكي', th_light: 'عاجي فاتح', th_crimson: 'أحمر القوة', th_ocean: 'أزرق المحيط',
       hero_eyebrow: 'مفتوح الآن · انضم إلى الأكاديمية', hero_l1: 'تمرّن بقوة.', hero_l2: 'عِش بتألّق.',
       hero_lead: 'أكاديمية فينوس تجمع مدربين محترفين، وأنظمة غذائية حقيقية، ومتجراً متكاملاً تحت سقف واحد. تصفّح الأسعار المحدّثة مباشرة واطلب بلمسة واحدة عبر واتساب.',
@@ -77,6 +78,7 @@ const Site = (() => {
       prog_kicker: 'الأكاديمية', prog_title: 'برامج مصمّمة <em>لكل هدف</em>',
       prog_sub: 'اختر رياضتك، تدرّب مع مدرّب مخصّص، وادفع اشتراكاً شهرياً بسيطاً.',
       per_month: '/ شهرياً', join: 'اشترك', no_sports: 'ستظهر البرامج هنا قريباً.', sport_desc: 'تدرّب مع مدربينا في أجواء محفّزة.',
+      co_kicker: 'تعرّف على الفريق', co_title: '<em>مدربونا</em>', co_sub: 'مدربون ذوو خبرة يدرّبونك، يوجّهون نظامك الغذائي ويتابعون تقدّمك.', co_book: 'تدرّب مع {c}', wa_coach: 'مرحباً! أودّ التدرّب مع المدرّب {c}. ما هي الأوقات المتاحة؟', co_sessions: '{n} حصص أسبوعياً', co_flexible: 'المواعيد عند الطلب', coach_word: 'مدرّب',
       sch_kicker: 'الجدول الأسبوعي', sch_title: 'اعثر على <em>حصّتك</em>', sch_sub: 'كل الحصص، كل المدربين، كل أيام الأسبوع.',
       today: 'اليوم', no_sessions: 'لا توجد حصص في هذا اليوم — وقت الراحة والاستشفاء 💤', with_coach: 'مع {c}',
       day_sun: 'الأحد', day_mon: 'الإثنين', day_tue: 'الثلاثاء', day_wed: 'الأربعاء', day_thu: 'الخميس', day_fri: 'الجمعة', day_sat: 'السبت',
@@ -297,6 +299,38 @@ const Site = (() => {
     }).join('');
   }
 
+  // ── Coaches ───────────────────────────────────────
+  function renderCoaches() {
+    const list = coaches.filter(c => c.name).sort((a, b) => a.name.localeCompare(b.name));
+    $('#coaches').hidden = !list.length;
+    $$('.nav-coaches').forEach(a => { a.hidden = !list.length; });
+    if (!list.length) return;
+    const order = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    $('#coachGrid').innerHTML = list.map((c, i) => {
+      const initials = c.name.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+      const specs = (c.specialties || []).filter(sp => sp.sportId || sp.sportName);
+      const nSess = specs.reduce((n, sp) => n + (sp.days || []).length, 0);
+      const rows = specs.map(sp => {
+        const s = sports.find(x => x.id === sp.sportId);
+        const nm = (lang === 'ar' && (sp.sportNameAr || s?.nameAr)) ? (sp.sportNameAr || s.nameAr) : (sp.sportName || s?.name || '');
+        const days = order.filter(d => (sp.days || []).includes(d));
+        const tm = sp.time ? fmtTime(sp.time) : null;
+        return `<div class="co-sport">
+          <div class="co-sp-top"><span>${esc(sp.icon || s?.icon || '🏋️')} ${esc(nm)}</span>${tm ? `<b dir="ltr">${tm.t} ${tm.p}</b>` : ''}</div>
+          <div class="co-days">${order.map(d => `<i class="${days.includes(d) ? 'on' : ''}" title="${t('day_' + d)}">${lang === 'ar' ? { sun: 'ح', mon: 'ن', tue: 'ث', wed: 'ر', thu: 'خ', fri: 'ج', sat: 'س' }[d] : t('day_' + d).slice(0, 2)}</i>`).join('')}</div>
+        </div>`;
+      }).join('');
+      return `<article class="card coach pop" style="animation-delay:${i * 60}ms">
+        <div class="co-head">
+          <div class="co-av">${esc(initials)}</div>
+          <div><h3 dir="auto">${esc(c.name)}</h3><span>${nSess ? t('co_sessions', { n: nSess }) : t('co_flexible')}</span></div>
+        </div>
+        ${rows ? `<div class="co-sports">${rows}</div>` : ''}
+        <a class="join co-book" href="${waUrl(t('wa_coach', { c: c.name }))}" target="_blank" rel="noopener"><svg width="16" height="16"><use href="#i-wa"/></svg> ${esc(t('co_book', { c: c.name.split(' ')[0] }))}</a>
+      </article>`;
+    }).join('');
+  }
+
   // ── Schedule ──────────────────────────────────────
   function sessionsFor(d) {
     const out = [];
@@ -446,7 +480,7 @@ const Site = (() => {
       </div>`;
   }
 
-  function renderAll() { if (document.body.classList.contains('pm-open')) renderProductModal(); renderProducts(); renderSports(); renderSchedule(); renderHero(); renderDiet(); updateCartBadge(); }
+  function renderAll() { if (document.body.classList.contains('pm-open')) renderProductModal(); renderProducts(); renderSports(); renderCoaches(); renderSchedule(); renderHero(); renderDiet(); updateCartBadge(); }
 
   // ── Data (Firestore, read-only, live) ─────────────
   function initData() {
@@ -530,7 +564,7 @@ const Site = (() => {
     const so = new IntersectionObserver(es => es.forEach(en => {
       if (en.isIntersecting) links.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + en.target.id));
     }), { rootMargin: '-45% 0px -50% 0px' });
-    ['shop', 'programs', 'schedule', 'diet', 'contact'].forEach(id => { const s = document.getElementById(id); if (s) so.observe(s); });
+    ['shop', 'programs', 'coaches', 'schedule', 'diet', 'contact'].forEach(id => { const s = document.getElementById(id); if (s) so.observe(s); });
 
     $('#yr').textContent = new Date().getFullYear();
   }

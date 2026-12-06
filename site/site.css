@@ -309,6 +309,22 @@ h1, h2, h3 { margin: 0; line-height: 1.12; }
 .join { font-weight: 700; font-size: 14px; color: var(--accent); display: inline-flex; align-items: center; gap: 6px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line2); transition: .2s; }
 .join:hover { background: var(--accent); color: var(--ink); }
 
+/* ── Coaches ── */
+.coach-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.coach { padding: 26px; display: flex; flex-direction: column; gap: 18px; }
+.co-head { display: flex; align-items: center; gap: 16px; }
+.co-av { width: 68px; height: 68px; flex: none; border-radius: 50%; display: grid; place-items: center; font: 800 22px 'Cinzel', serif; color: var(--ink); background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 0 0 4px var(--card), 0 0 0 5px var(--line2), 0 10px 30px var(--glow); }
+.co-head h3 { font-size: 20px; font-weight: 800; }
+.co-head span { font-size: 13px; color: var(--muted); font-weight: 600; }
+.co-sports { display: grid; gap: 10px; }
+.co-sport { padding: 12px 14px; border-radius: 14px; background: var(--bg2); border: 1px solid var(--line); }
+.co-sp-top { display: flex; justify-content: space-between; gap: 10px; font-weight: 700; font-size: 14.5px; margin-bottom: 10px; }
+.co-sp-top b { color: var(--accent); font-size: 13.5px; white-space: nowrap; }
+.co-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+.co-days i { font-style: normal; text-align: center; font-size: 11px; font-weight: 700; padding: 5px 0; border-radius: 8px; color: var(--dim); background: var(--card); border: 1px solid var(--line); }
+.co-days i.on { color: var(--ink); background: linear-gradient(135deg, var(--accent), var(--accent2)); border-color: transparent; }
+.co-book { margin-top: auto; justify-content: center; }
+
 /* ── Schedule ── */
 .schedule { background: var(--bg2); }
 .days { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 28px; }
