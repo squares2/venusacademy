@@ -28,7 +28,11 @@ const POSModule = (() => {
           <div class="search-bar">
             <div class="search-input-wrap">
               <span class="search-icon">🔍</span>
-              <input class="search-input" id="pos-search" placeholder="${t('search_products_placeholder')}" oninput="POSModule.onSearch(this.value)">
+              <input class="search-input" id="pos-search" placeholder="${t('search_products_placeholder')}" title="${t('pos_scan_hint')}" autocomplete="off" oninput="POSModule.onSearch(this.value)">
+            </div>
+            <div class="search-input-wrap pos-id-wrap" style="flex:0 0 170px;min-width:150px">
+              <span class="search-icon" style="font-weight:700;color:var(--gold-400)">#</span>
+              <input class="search-input" id="pos-item-id" inputmode="numeric" autocomplete="off" dir="ltr" placeholder="${t('pos_item_id_ph')}" title="${t('pos_item_id_hint')}" aria-label="${t('pos_item_id')}" onkeydown="if(event.key==='Enter'){event.preventDefault();POSModule.addById(this)}">
             </div>
             <select class="filter-select" id="pos-category" onchange="POSModule.onCat()">
               <option value="">${t('all_categories')}</option>
@@ -41,6 +45,7 @@ const POSModule = (() => {
             </select>
             ${FilterMemory.resetButton('pos')}
           </div>
+          <div class="pos-scan-hint" style="font-size:12px;color:var(--text-muted);margin:-4px 0 12px;display:flex;align-items:center;gap:6px"><span aria-hidden="true">▮▯▮▮▯▮</span>${t('pos_scan_hint')}</div>
           <div class="pos-products-grid" id="pos-products"></div>
         </div>
         <div>
@@ -88,14 +93,37 @@ const POSModule = (() => {
   async function loadProducts() {
     const snap = await _db.collection(COL.PRODUCTS).orderBy('name').get();
     _products = snap.docs.map(d => ({id:d.id,...d.data()}));
+    _ensureItemNos();
     applyProductFilter(); // keep search/category after sales & inventory edits
+  }
+
+  /* ── Item ID: a short number per product (1, 2, 3…) shown on the cards and the printed list.
+     Products that don't have one yet get the next free numbers, saved once. ── */
+  const _maxItemNo = () => _products.reduce((m, p) => Math.max(m, Number(p.itemNo) || 0), 0);
+  function _ensureItemNos(){
+    const missing = _products.filter(p => !(Number(p.itemNo) > 0));
+    if (!missing.length) return;
+    let n = _maxItemNo();
+    const batch = _db.batch();
+    missing.forEach(p => { p.itemNo = ++n; batch.update(_db.collection(COL.PRODUCTS).doc(p.id), { itemNo: p.itemNo }); });
+    batch.commit().catch(e => console.error('itemNo', e));
+  }
+  const _byItemNo = v => { const n = Number(String(v ?? '').trim().replace(/^#/, '')); return n > 0 ? _products.find(p => Number(p.itemNo) === n) : null; };
+  function addById(input){
+    const v = String(input?.value || '').trim(); if (!v) return;
+    const p = _byItemNo(v);
+    input.value = ''; input.focus();
+    if (!p) { _beep(false); Toast.warning(App.t('pos_id_not_found').replace('{id}', v)); return; }
+    const before = _cart.find(c => c.id === p.id)?.qty || 0;
+    addToCart(p.id);
+    _beep((_cart.find(c => c.id === p.id)?.qty || 0) > before);
   }
 
   function applyProductFilter() {
     FilterMemory.save('pos');
     const q = (document.getElementById('pos-search')?.value || '').trim().toLowerCase();
     const cat = document.getElementById('pos-category')?.value || '';
-    renderProducts(_products.filter(p => (!q || p.name?.toLowerCase().includes(q)) && (!cat || p.category === cat)));
+    renderProducts(_products.filter(p => (!q || p.name?.toLowerCase().includes(q) || String(p.barcode||'').toLowerCase().includes(q) || (p.itemNo && q.replace(/^#/,'') === String(p.itemNo))) && (!cat || p.category === cat)));
   }
 
   function renderProducts(list) {
@@ -112,7 +140,7 @@ const POSModule = (() => {
           ${out ? `<span class="pos-card-out">${App.t('pos_out_badge')}</span>` : ''}
         </div>
         <div class="pos-card-body">
-          <div class="pos-card-name" title="${_esc(p.name)}">${_esc(p.name)}</div>
+          <div class="pos-card-name" title="${_esc(p.name)}">${p.itemNo?`<span class="pos-card-id" dir="ltr" style="color:var(--gold-400);font-weight:800;margin-inline-end:6px">#${p.itemNo}</span>`:''}${_esc(p.name)}</div>
           <div class="pos-card-meta">
             <span>${catIcon(p.category)} ${catLabel(p.category)}</span>
             <span class="pos-card-stock">${_hasStock(p) ? `${App.t('stock')}: ${p.stock}` : '∞'}</span>
@@ -194,6 +222,71 @@ const POSModule = (() => {
   const onSearch = debounce(() => applyProductFilter(), 250);
 
   function onCat(){ applyProductFilter(); }
+
+  /* ── Barcode scanner ──────────────────────────────────────────────
+     A USB/Bluetooth scanner "types" the code very fast and ends with Enter.
+     While the Sell screen is showing (no window open on top), a fast burst
+     + Enter adds the matching product to the cart — wherever the cursor is.
+     The scanned characters are removed from any box they landed in.
+     Typing a barcode by hand in the search box + Enter also adds it. */
+  const _bc = v => String(v ?? '').trim().toLowerCase();
+  const _byBarcode = code => { const c = _bc(code); return c ? _products.find(p => _bc(p.barcode) === c) : null; };
+  let _scanBuf = '', _scanStart = 0, _scanLast = 0;
+  const SCAN_GAP = 60;      // ms — max pause between two scanner keystrokes
+  const SCAN_AVG = 35;      // ms — scanners average well under this; people don't
+  function _posSellActive(){
+    const sell = document.getElementById('pos-sell');
+    return !!sell && sell.isConnected && sell.style.display !== 'none'
+      && !document.querySelector('.modal-overlay.open')
+      && !document.getElementById('pos-viewer')?.classList.contains('open');
+  }
+  let _ac;
+  function _beep(ok){
+    try{
+      _ac = _ac || new (window.AudioContext || window.webkitAudioContext)();
+      const o = _ac.createOscillator(), g = _ac.createGain();
+      o.frequency.value = ok ? 1250 : 300; o.type = 'square'; g.gain.value = 0.04;
+      o.connect(g); g.connect(_ac.destination); o.start(); o.stop(_ac.currentTime + (ok ? 0.07 : 0.22));
+    }catch(e){}
+  }
+  function _addByBarcode(code){
+    const p = _byBarcode(code);
+    if (!p) { _beep(false); Toast.warning(App.t('pos_barcode_not_found').replace('{code}', String(code).trim())); return; }
+    const before = _cart.find(c => c.id === p.id)?.qty || 0;
+    addToCart(p.id);
+    const after = _cart.find(c => c.id === p.id)?.qty || 0;
+    _beep(after > before);
+  }
+  function _onScanKey(e){
+    if (!_posSellActive() || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { _scanBuf = ''; return; }
+    const now = performance.now();
+    if (e.key === 'Enter') {
+      const code = _scanBuf, n = code.length;
+      const scanned = n >= 3 && (now - _scanLast) < SCAN_GAP * 2 && ((_scanLast - _scanStart) / Math.max(1, n - 1)) < SCAN_AVG;
+      _scanBuf = '';
+      const tgt = e.target;
+      if (scanned) {
+        e.preventDefault(); e.stopPropagation();
+        if (tgt && /^(INPUT|TEXTAREA)$/.test(tgt.tagName) && typeof tgt.value === 'string' && tgt.value.endsWith(code)) {
+          tgt.value = tgt.value.slice(0, -n);
+          tgt.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        _addByBarcode(code);
+        return;
+      }
+      if (tgt?.id === 'pos-search' && _byBarcode(tgt.value)) { // typed by hand + Enter
+        e.preventDefault();
+        const code2 = tgt.value; tgt.value = ''; applyProductFilter();
+        _addByBarcode(code2);
+      }
+      return;
+    }
+    if (e.key.length === 1) {
+      if (!_scanBuf || now - _scanLast > SCAN_GAP) { _scanBuf = ''; _scanStart = now; }
+      _scanBuf += e.key; _scanLast = now;
+    } else if (e.key !== 'Shift') { _scanBuf = ''; }
+  }
+  document.addEventListener('keydown', _onScanKey, true);
 
   /* ── Stock limit: a product with a stock number can't go above it in the cart (no stock = unlimited) ── */
   const _hasStock = p => p && p.stock !== undefined && p.stock !== null && p.stock !== '';
@@ -546,6 +639,7 @@ const POSModule = (() => {
         </div>
         <div class="modal-body">
           <div class="flex gap-2" style="margin-bottom:16px;justify-content:flex-end">
+            <button class="btn btn-outline btn-sm" onclick="POSModule.exportProductsExcel()">📊 ${App.t('inv_export_excel')}</button>
             <button class="btn btn-primary btn-sm" onclick="POSModule.openAddProduct()">${App.t('add_product_btn')}</button>
           </div>
           <div id="inv-list"></div>
@@ -576,6 +670,7 @@ const POSModule = (() => {
                   <input type="file" id="pf-img-file" accept="image/*" hidden onchange="POSModule.onImageFile(this.files[0]);this.value=''">
                 </div>
                 <div class="form-group"><label class="form-label">${App.t('name_generic')} <span class="required">*</span></label><input class="form-input" id="pf-name"><div class="form-error-msg"></div></div>
+                <div class="form-group"><label class="form-label">▮▯▮ ${App.t('pf_barcode')}</label><input class="form-input" id="pf-barcode" autocomplete="off" dir="ltr" placeholder="${App.t('pf_barcode_ph')}" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('pf-price')?.focus()}"><div class="form-error-msg"></div></div>
                 <div class="form-row">
                   <div class="form-group"><label class="form-label">${App.t('price_usd')} <span class="required">*</span></label><input class="form-input" id="pf-price" type="number" min="0"><div class="form-error-msg"></div></div>
                   <div class="form-group"><label class="form-label">${App.t('stock')}</label><input class="form-input" id="pf-stock" type="number" min="0"></div>
@@ -612,10 +707,11 @@ const POSModule = (() => {
   function renderInventoryList(){
     const el=document.getElementById('inv-list');
     if(!el)return;
-    el.innerHTML=`<div class="table-scroll"><table class="inv-table" style="width:100%"><thead><tr><th></th><th>${App.t('name_generic')}</th><th>${App.t('category')}</th><th>${App.t('price_generic')}</th><th>${App.t('stock')}</th><th>${App.t('actions')}</th></tr></thead><tbody>${
-      _products.map(p=>`<tr>
+    el.innerHTML=`<div class="table-scroll"><table class="inv-table" style="width:100%"><thead><tr><th>${App.t('inv_col_id')}</th><th></th><th>${App.t('name_generic')}</th><th>${App.t('category')}</th><th>${App.t('price_generic')}</th><th>${App.t('stock')}</th><th>${App.t('actions')}</th></tr></thead><tbody>${
+      [..._products].sort((a,b)=>(Number(a.itemNo)||1e9)-(Number(b.itemNo)||1e9)).map(p=>`<tr>
+        <td dir="ltr" style="font-weight:800;color:var(--gold-400);white-space:nowrap">${p.itemNo?`#${p.itemNo}`:'—'}</td>
         <td><span class="inv-thumb" data-cat="${_esc(p.category||'other')}" onclick="POSModule.openEditProduct('${p.id}')">${p.image?`<img src="${p.image}" alt="">`:catIcon(p.category)}</span></td>
-        <td><b>${_esc(p.name)}</b>${p.description?`<div style="font-size:12px;color:var(--text-muted);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${_esc(p.description)}">${_esc(p.description)}</div>`:''}</td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td><td>${p.stock??'∞'}</td>
+        <td><b>${_esc(p.name)}</b>${p.barcode?`<div dir="ltr" style="font-size:12px;color:var(--text-muted);font-family:monospace">▮▯▮ ${_esc(p.barcode)}</div>`:''}${p.description?`<div style="font-size:12px;color:var(--text-muted);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${_esc(p.description)}">${_esc(p.description)}</div>`:''}</td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td><td>${p.stock??'∞'}</td>
         <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" title="${App.t('edit')}" onclick="POSModule.openEditProduct('${p.id}')">✏️</button>
             <button class="btn btn-danger btn-sm" onclick="POSModule.delProduct('${p.id}','${_esc(p.name).replace(/'/g,"\\'")}')">🗑</button></td></tr>`).join('')
     }</tbody></table></div>`;
@@ -661,6 +757,7 @@ const POSModule = (() => {
 
   function _fillProductForm(p={}){
     document.getElementById('pf-name').value=p.name||'';
+    document.getElementById('pf-barcode').value=p.barcode||'';
     document.getElementById('pf-price').value=p.priceUsd??'';
     document.getElementById('pf-stock').value=p.stock??'';
     document.getElementById('pf-cat').value=p.category||'water';
@@ -674,10 +771,15 @@ const POSModule = (() => {
   }
   async function saveProduct(){
     if(!Validate.form([{id:'pf-name',rules:['required'],label:App.t('name_generic')},{id:'pf-price',rules:['required'],label:App.t('price_generic')}]))return;
+    const barcode=document.getElementById('pf-barcode').value.trim();
+    if(barcode){
+      const dup=_products.find(x=>x.id!==_editProdId && _bc(x.barcode)===_bc(barcode));
+      if(dup){ Toast.warning(App.t('pf_barcode_dup').replace('{name}',dup.name||'')); document.getElementById('pf-barcode').focus(); return; }
+    }
     const data={name:document.getElementById('pf-name').value.trim(),priceUsd:Number(document.getElementById('pf-price').value)||0,stock:Number(document.getElementById('pf-stock').value)||null,category:document.getElementById('pf-cat').value,description:document.getElementById('pf-desc').value.trim(),updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
     try{
-      if(!_editProdId){ if(_pfImage) data.image=_pfImage; data.createdAt=firebase.firestore.FieldValue.serverTimestamp(); await _db.collection(COL.PRODUCTS).add(data); }
-      else{ data.image=_pfImage||firebase.firestore.FieldValue.delete(); await _db.collection(COL.PRODUCTS).doc(_editProdId).update(data); }
+      if(!_editProdId){ if(_pfImage) data.image=_pfImage; if(barcode) data.barcode=barcode; data.itemNo=_maxItemNo()+1; data.createdAt=firebase.firestore.FieldValue.serverTimestamp(); await _db.collection(COL.PRODUCTS).add(data); }
+      else{ data.image=_pfImage||firebase.firestore.FieldValue.delete(); data.barcode=barcode||firebase.firestore.FieldValue.delete(); await _db.collection(COL.PRODUCTS).doc(_editProdId).update(data); }
     }catch(e){console.error(e);Toast.error(App.t('error_generic'));return;}
     // keep cart rows in step with the edited product (name / price / picture)
     _cart.forEach(c=>{ if(c.id===_editProdId){ c.name=data.name; c.priceUsd=data.priceUsd; c.category=data.category; c.image=_pfImage||''; } });
@@ -685,7 +787,89 @@ const POSModule = (() => {
   }
   function delProduct(id,name){Modal.confirm({title:App.t('delete_product_title'),message:`${App.t('delete_confirm')}<br><strong>${name}</strong>`,type:'danger',confirmText:App.t('delete'),onConfirm:async()=>{await _db.collection(COL.PRODUCTS).doc(id).delete();await loadProducts();renderInventoryList();Toast.success(App.t('deleted'));}});}
 
-  return {render,addToCart,updateQty,clearCart,calcChange,checkout,onSearch,onCat,openInventory,openAddProduct,openEditProduct,saveProduct,delProduct,pickImage,removeImage,onImageFile,viewImage,closeImage,toggleZoom,addFromViewer,
+  /* ── Export the product list (ID, name, barcode, category, price, stock) as an Excel file, ready to print ── */
+  const _crcT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const _crc32 = b => { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = _crcT[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  function _zip(files){ // files: [{name, text}] → Blob (stored, no compression)
+    const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+    const d = new Date(), dt = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)) & 0xFFFF,
+          dd = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xFFFF;
+    files.forEach(f => {
+      const name = enc.encode(f.name), data = enc.encode(f.text), crc = _crc32(data);
+      const h = new DataView(new ArrayBuffer(30));
+      [[0,0x04034b50,4],[4,20,2],[6,0x0800,2],[8,0,2],[10,dt,2],[12,dd,2],[14,crc,4],[18,data.length,4],[22,data.length,4],[26,name.length,2],[28,0,2]]
+        .forEach(([o,v,s]) => s === 4 ? h.setUint32(o, v, true) : h.setUint16(o, v, true));
+      const c = new DataView(new ArrayBuffer(46));
+      [[0,0x02014b50,4],[4,20,2],[6,20,2],[8,0x0800,2],[10,0,2],[12,dt,2],[14,dd,2],[16,crc,4],[20,data.length,4],[24,data.length,4],[28,name.length,2],[30,0,2],[32,0,2],[34,0,2],[36,0,2],[38,0,4],[42,off,4]]
+        .forEach(([o,v,s]) => s === 4 ? c.setUint32(o, v, true) : c.setUint16(o, v, true));
+      parts.push(h, name, data); central.push(c, name);
+      off += 30 + name.length + data.length;
+    });
+    const size = central.reduce((s, x) => s + x.byteLength, 0), e = new DataView(new ArrayBuffer(22));
+    [[0,0x06054b50,4],[4,0,2],[6,0,2],[8,files.length,2],[10,files.length,2],[12,size,4],[16,off,4],[20,0,2]]
+      .forEach(([o,v,s]) => s === 4 ? e.setUint32(o, v, true) : e.setUint16(o, v, true));
+    return new Blob([...parts, ...central, e], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  function exportProductsExcel(){
+    const list = [..._products].sort((a,b) => (Number(a.itemNo)||1e9) - (Number(b.itemNo)||1e9));
+    if (!list.length) { Toast.warning(App.t('inv_export_empty')); return; }
+    const x = v => String(v ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+    const str = (ref, v, st) => `<c r="${ref}" t="inlineStr" s="${st}"><is><t xml:space="preserve">${x(v)}</t></is></c>`;
+    const num = (ref, v, st) => `<c r="${ref}" s="${st}"><v>${Number(v)||0}</v></c>`;
+    const rtl = document.documentElement.dir === 'rtl' || document.body.classList.contains('lang-ar');
+    const title = `Venus Gym — ${App.t('inv_export_title')} (${DateUtil.today()})`;
+    const heads = [App.t('inv_col_id'), App.t('name_generic'), App.t('pf_barcode'), App.t('category'), App.t('price_usd'), App.t('stock')];
+    let rows = `<row r="1" ht="26" customHeight="1">${str('A1', title, 1)}</row>`;
+    rows += `<row r="2" ht="22" customHeight="1">${heads.map((h,i) => str('ABCDEF'[i] + '2', h, 2)).join('')}</row>`;
+    list.forEach((p, i) => {
+      const r = i + 3;
+      rows += `<row r="${r}" ht="22" customHeight="1">${p.itemNo ? num('A'+r, p.itemNo, 3) : str('A'+r, '', 3)}${str('B'+r, p.name, 4)}${str('C'+r, p.barcode || '', 4)}${str('D'+r, catLabel(p.category), 4)}${num('E'+r, p.priceUsd, 5)}${_hasStock(p) ? num('F'+r, p.stock, 6) : str('F'+r, '∞', 6)}</row>`;
+    });
+    const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
+<sheetViews><sheetView workbookViewId="0"${rtl ? ' rightToLeft="1"' : ''}><pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols><col min="1" max="1" width="10" customWidth="1"/><col min="2" max="2" width="38" customWidth="1"/><col min="3" max="3" width="20" customWidth="1"/><col min="4" max="4" width="16" customWidth="1"/><col min="5" max="5" width="13" customWidth="1"/><col min="6" max="6" width="10" customWidth="1"/></cols>
+<sheetData>${rows}</sheetData>
+<mergeCells count="1"><mergeCell ref="A1:F1"/></mergeCells>
+<printOptions horizontalCentered="1"/>
+<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>
+<pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="0"/>
+<headerFooter><oddFooter>&amp;CPage &amp;P / &amp;N</oddFooter></headerFooter>
+</worksheet>`;
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/></numFmts>
+<fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF8A6D1F"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FF999999"/></left><right style="thin"><color rgb="FF999999"/></right><top style="thin"><color rgb="FF999999"/></top><bottom style="thin"><color rgb="FF999999"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="7">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+</styleSheet>`;
+    const blob = _zip([
+      { name: '[Content_Types].xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>' },
+      { name: '_rels/.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>' },
+      { name: 'xl/workbook.xml', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Products" sheetId="1" r:id="rId1"/></sheets><definedNames><definedName name="_xlnm.Print_Titles" localSheetId="0">Products!$1:$2</definedName></definedNames></workbook>' },
+      { name: 'xl/_rels/workbook.xml.rels', text: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
+      { name: 'xl/worksheets/sheet1.xml', text: sheet },
+      { name: 'xl/styles.xml', text: styles },
+    ]);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `venus-products-${DateUtil.today()}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
+  return {render,addById,exportProductsExcel,addToCart,updateQty,clearCart,calcChange,checkout,onSearch,onCat,openInventory,openAddProduct,openEditProduct,saveProduct,delProduct,pickImage,removeImage,onImageFile,viewImage,closeImage,toggleZoom,addFromViewer,
           switchTab,loadHistory,renderHistory,onHistPeriod,onHistSearch,moreHistory,exportHistory};
 })();
 
