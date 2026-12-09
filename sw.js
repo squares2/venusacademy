@@ -6,6 +6,12 @@
 // imported scripts for changes, so a new version.js also installs a new worker.
 importScripts('./version.js');
 const CACHE_NAME = 'venus-gym-v' + self.APP_VERSION;
+// Versioned libraries (Firebase SDK, Chart.js) never change at a given URL, so they are
+// kept in their own cache — that is what lets the app start with no internet at all.
+const CDN_CACHE = 'venus-cdn-v1';
+const isCdnLib = url =>
+  (url.hostname === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/')) ||
+  (url.hostname === 'cdn.jsdelivr.net' && /@\d/.test(url.pathname));
 
 const STATIC_ASSETS = [
   './',
@@ -23,6 +29,7 @@ const STATIC_ASSETS = [
   './scripts/utils.js',
   './scripts/phone.js',
   './scripts/netguard.js',
+  './scripts/pos-offline.js',
   './scripts/course.js',
   './scripts/backup.js',
   './scripts/whatsapp.js',
@@ -46,7 +53,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+      Promise.all(keys.filter(k => k !== CACHE_NAME && k !== CDN_CACHE).map(k => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -56,8 +63,24 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
 
-  // Skip non-GET and all Firebase/CDN requests
   if (event.request.method !== 'GET') return;
+
+  // Firebase SDK / Chart.js: cache-first (versioned URLs)
+  if (isCdnLib(url)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CDN_CACHE);
+      const hit = await cache.match(event.request.url);
+      if (hit) return hit;
+      try {
+        const res = await fetch(event.request.url, { mode: 'cors', credentials: 'omit' });
+        if (res && res.ok) cache.put(event.request.url, res.clone());
+        return res;
+      } catch (_) { return fetch(event.request); }
+    })());
+    return;
+  }
+
+  // Skip all other Firebase/CDN requests
   if (url.hostname.includes('googleapis.com')) return;
   if (url.hostname.includes('gstatic.com')) return;
   if (url.hostname.includes('firebase')) return;

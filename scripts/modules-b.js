@@ -19,6 +19,7 @@ const POSModule = (() => {
             <button type="button" class="pos-tab" data-postab="sell" onclick="POSModule.switchTab('sell')">🛒 ${t('pos_tab_sell')}</button>
             <button type="button" class="pos-tab" data-postab="history" onclick="POSModule.switchTab('history')">🧾 ${t('pos_tab_history')}</button>
           </div>
+          <button type="button" class="pos-sync-chip" data-pos-sync-chip onclick="PosOffline.openPanel()"></button>
           <button class="btn btn-outline" onclick="POSModule.openInventory()">📦 ${t('inventory')}</button>
         </div>
       </div>
@@ -86,15 +87,85 @@ const POSModule = (() => {
     FilterMemory.register('pos', { persist: ['pos-category'], session: ['pos-search'], onReset: () => applyProductFilter() });
     FilterMemory.restore('pos');
     _histBuilt = false; _histCache = { key: '', sales: [] };
+    PosOffline.renderChip(); _cachedNoticeShown = false;
+    if (!_unsubOutbox) _unsubOutbox = PosOffline.onChange(_onOutboxChange);
+    if (_pendingScan) {
+      // came here from a scan on another page: show the saved list at once so the item lands instantly
+      const c = await PosOffline.cachedProducts();
+      if (c && !_products.length) _setProducts(c.list);
+      if (c) _flushPendingScan();
+    }
     await loadProducts();
-    switchTab(_savedTab());
+    switchTab(_pendingScan ? 'sell' : _savedTab());
+    _flushPendingScan();
+  }
+
+  /* ── Offline-first: products come from the server when it answers quickly,
+     otherwise from the copy saved on this device. Stock shown always subtracts
+     sales that are still waiting to be sent. ── */
+  let _unsubOutbox = null, _serverProducts = null, _prodReq = 0, _cachedNoticeShown = false;
+  const _posActive = () => !!document.getElementById('pos-sell');
+  const _netDown = () => navigator.onLine === false || (typeof NetGuard !== 'undefined' && NetGuard.state === 'offline');
+  const _timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+
+  function _setProducts(list) {
+    _serverProducts = list;
+    _buildScanIndex(list);
+    _products = PosOffline.applyPending(list).map(p => ({ ...p }));
+    applyProductFilter(); // keep search/category after sales & inventory edits
+    renderCart();
   }
 
   async function loadProducts() {
-    const snap = await _db.collection(COL.PRODUCTS).orderBy('name').get();
-    _products = snap.docs.map(d => ({id:d.id,...d.data()}));
-    _ensureItemNos();
-    applyProductFilter(); // keep search/category after sales & inventory edits
+    const req = ++_prodReq;
+    let server = null;
+    if (!_netDown()) {
+      server = _db.collection(COL.PRODUCTS).orderBy('name').get()
+        .then(snap => snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      try {
+        const list = await _timeout(server, 6000);
+        _setProducts(list); _ensureItemNos(); PosOffline.cacheProducts(list); _cachedNoticeShown = false;
+        return;
+      } catch (e) { /* slow or no line → use the saved copy below */ }
+    }
+    const cached = await PosOffline.cachedProducts();
+    if (cached) {
+      _setProducts(cached.list);
+      if (!_cachedNoticeShown) { _cachedNoticeShown = true; Toast.info(App.t('pos_cached_products')); }
+    }
+    if (server) {
+      // the slow request may still arrive — then refresh quietly
+      const late = server.then(list => {
+        if (req !== _prodReq || !_posActive()) return;
+        _setProducts(list); _ensureItemNos(); PosOffline.cacheProducts(list);
+      });
+      if (!cached) await late;            // nothing saved yet: wait for the server (as before)
+      else late.catch(() => {});
+    } else if (!cached) {
+      throw new Error('offline-no-products');
+    }
+  }
+
+  // outbox changed (sale queued / sent / other tab) → refresh stock, chip and history
+  function _onOutboxChange(ev) {
+    if (!_posActive()) return;
+    if (ev.synced) {
+      _histCache = { key: '', sales: [] };
+      if (!_netDown()) loadProducts().catch(() => {}); else if (_serverProducts) _setProducts(_serverProducts);
+    } else if (ev.remote && _serverProducts) {
+      _setProducts(_serverProducts);
+    }
+    if (_histBuilt && document.getElementById('pos-history')?.style.display !== 'none') {
+      ev.synced ? loadHistory() : renderHistory();
+    }
+  }
+
+  // called by NetGuard when the connection comes back — never wipes the cart
+  function softRefresh() {
+    if (!_posActive()) return;
+    PosOffline.sync();
+    loadProducts().catch(() => {});
+    if (_histBuilt && document.getElementById('pos-history')?.style.display !== 'none') { _histCache = { key: '', sales: [] }; loadHistory(); }
   }
 
   /* ── Item ID: a short number per product (1, 2, 3…) shown on the cards and the printed list.
@@ -257,20 +328,85 @@ const POSModule = (() => {
     const after = _cart.find(c => c.id === p.id)?.qty || 0;
     _beep(after > before);
   }
+  /* ── Scan from ANY page ────────────────────────────────────────────
+     Outside the Sell screen the listener keeps watching too. When a scanner
+     burst + Enter matches a product barcode (checked against the product list
+     kept in memory / on this device — works offline), the app jumps to the
+     POS Sell screen and puts the item in the cart. Unknown codes are left
+     alone: the app does not move and the keystrokes go where they were typed.
+     Not active while a window/form is open (e.g. typing a barcode into the
+     product form) or for users without POS access. */
+  let _scanIndex = new Map(), _pendingScan = null, _indexWarm = false;
+  function _buildScanIndex(list){
+    const m = new Map();
+    (list || []).forEach(p => { const k = _bc(p.barcode); if (k) m.set(k, { id: p.id, name: p.name }); });
+    _scanIndex = m;
+  }
+  // fill the index right after sign-in: saved copy first (instant/offline), then the server once
+  async function warmScanIndex(db){
+    _db = _db || db;
+    if (_indexWarm) return; _indexWarm = true;
+    try { const c = await PosOffline.cachedProducts(); if (c && !_scanIndex.size) _buildScanIndex(c.list); } catch (_) {}
+    if (_netDown() || !_db) return;
+    try {
+      const list = (await _db.collection(COL.PRODUCTS).get()).docs.map(d => ({ id: d.id, ...d.data() }));
+      if (!document.getElementById('pos-sell')) _buildScanIndex(list); // POS keeps it current itself
+      PosOffline.cacheProducts(list);
+    } catch (_) { _indexWarm = false; }
+  }
+  function _globalScanAllowed(e){
+    try {
+      if (!App.profile || !App.hasPermission('pos')) return false;
+      if (document.getElementById('app-shell')?.classList.contains('hidden')) return false;
+      if (document.querySelector('.modal-overlay.open')) return false;
+      if (document.getElementById('pos-viewer')?.classList.contains('open')) return false;
+      const tgt = e.target;
+      if (tgt && (tgt.type === 'password' || tgt.dataset?.noScan !== undefined)) return false;
+      return true;
+    } catch (_) { return false; }
+  }
+  function _flushPendingScan(){
+    if (!_pendingScan || !document.getElementById('pos-sell')) return;
+    const code = _pendingScan; _pendingScan = null;
+    switchTab('sell');
+    _addByBarcode(code);
+  }
+  function _goSellWith(code){
+    if (document.getElementById('pos-sell')) {   // already on the POS (e.g. History tab)
+      switchTab('sell'); _addByBarcode(code); return;
+    }
+    _pendingScan = code;
+    Modal.closeAll();
+    App.navigate('pos');
+  }
+
   function _onScanKey(e){
-    if (!_posSellActive() || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { _scanBuf = ''; return; }
+    const mode = _posSellActive() ? 'pos' : (_globalScanAllowed(e) ? 'global' : null);
+    if (!mode || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) { _scanBuf = ''; return; }
     const now = performance.now();
     if (e.key === 'Enter') {
       const code = _scanBuf, n = code.length;
       const scanned = n >= 3 && (now - _scanLast) < SCAN_GAP * 2 && ((_scanLast - _scanStart) / Math.max(1, n - 1)) < SCAN_AVG;
       _scanBuf = '';
       const tgt = e.target;
-      if (scanned) {
-        e.preventDefault(); e.stopPropagation();
+      const strip = () => {
         if (tgt && /^(INPUT|TEXTAREA)$/.test(tgt.tagName) && typeof tgt.value === 'string' && tgt.value.endsWith(code)) {
           tgt.value = tgt.value.slice(0, -n);
           tgt.dispatchEvent(new Event('input', { bubbles: true }));
         }
+      };
+      if (mode === 'global') {
+        // move to the POS only when the scanned code really is a product
+        if (scanned && _scanIndex.has(_bc(code))) {
+          e.preventDefault(); e.stopPropagation();
+          strip();
+          _goSellWith(code);
+        }
+        return;
+      }
+      if (scanned) {
+        e.preventDefault(); e.stopPropagation();
+        strip();
         _addByBarcode(code);
         return;
       }
@@ -348,43 +484,46 @@ const POSModule = (() => {
     if(el){if(paid>0&&change>=0){el.style.display='block';el.textContent=`${App.t('change_word')}: ${Currency.formatUSD(change)}`;}else{el.style.display='none';}}
   }
 
+  let _checkingOut = false;
   async function checkout(){
     if(!_cart.length){Toast.warning(App.t('empty_cart'));return;}
+    if(_checkingOut) return;            // stops a double click from selling twice
+    _checkingOut = true;
     const total=_cart.reduce((s,c)=>s+(c.priceUsd||0)*c.qty,0);
     const paid=Number(document.getElementById('pos-paid')?.value)||total;
     const customer=document.getElementById('pos-customer')?.value||'';
     const method=document.getElementById('pos-pay-method')?.value||'cash';
     try{
-      // Re-check stock just before selling (another device may have sold some). On a weak
-      // connection we don't wait more than a few seconds — the last loaded stock is used instead.
-      await Promise.race([
-        Promise.all(_cart.map(c=>_db.collection(COL.PRODUCTS).doc(c.id).get().then(d=>{
-          const p=_products.find(x=>x.id===c.id); if(p&&d.exists)p.stock=d.data().stock;
-        }))),
-        new Promise(r=>setTimeout(r,4000)),
-      ]).catch(()=>{});
+      // Re-check stock just before selling (another device may have sold some) — only
+      // when the line is up, and never longer than 2.5 s; otherwise the last known stock is used.
+      if(!_netDown()){
+        await Promise.race([
+          Promise.all(_cart.map(c=>_db.collection(COL.PRODUCTS).doc(c.id).get().then(d=>{
+            const p=_products.find(x=>x.id===c.id);
+            if(p&&d.exists){ const st=d.data().stock; p.stock=(st===undefined||st===null||st==='')?st:(Number(st)||0)-PosOffline.pendingQty(c.id); }
+          }))),
+          new Promise(r=>setTimeout(r,2500)),
+        ]).catch(()=>{});
+      }
       const over=_cart.find(c=>c.qty>_maxQty(c.id));
       if(over){ _stockWarn(over.name,_maxQty(over.id)); applyProductFilter(); renderCart(); return; }
 
-      // Sale + stock decrease in one batch, so a sale is never saved without its stock update
-      const batch=_db.batch();
-      batch.set(_db.collection(COL.SALES).doc(),{
-        items:_cart.map(c=>({id:c.id,name:c.name,qty:c.qty,priceUsd:c.priceUsd})),
-        totalUsd:total, amountPaid:paid, paymentMethod:method,
-        customer, createdAt:firebase.firestore.FieldValue.serverTimestamp(),
-      });
-      _cart.forEach(c=>{
-        if(_hasStock(_products.find(x=>x.id===c.id))){
-          batch.update(_db.collection(COL.PRODUCTS).doc(c.id),{stock:firebase.firestore.FieldValue.increment(-c.qty)});
-        }
-      });
-      await batch.commit();
-      Toast.success(App.t('sale_completed'));
-      _histCache = { key: '', sales: [] }; // history shows the new sale next time
+      // Local-first: the sale is saved on this device instantly, then sent in the background
+      // (sale + stock decrease together, exactly once) — see scripts/pos-offline.js
+      const sold=_cart.map(c=>({id:c.id,name:c.name,qty:c.qty,priceUsd:c.priceUsd}));
+      await PosOffline.queueSale({ items:sold, totalUsd:total, amountPaid:paid, paymentMethod:method, customer });
+
+      // show the new stock right away
+      sold.forEach(i=>{ const p=_products.find(x=>x.id===i.id); if(_hasStock(p)) p.stock=(Number(p.stock)||0)-i.qty; });
+      if(_netDown()) Toast.success(App.t('pos_saved_offline'));
+      else Toast.success(App.t('sale_completed'));
       clearCart();
       document.getElementById('pos-customer').value='';
-      await loadProducts();
-    }catch(e){Toast.error(App.t('error_generic'));}
+      const paidEl=document.getElementById('pos-paid'); if(paidEl) paidEl.value='';
+      applyProductFilter();
+      if(_histBuilt) renderHistory();
+    }catch(e){ console.error('checkout', e); Toast.error(App.t('error_generic')); }
+    finally{ _checkingOut=false; }
   }
 
   /* ══ Sales History ═══════════════════════════════════
@@ -505,16 +644,22 @@ const POSModule = (() => {
     if (_histCache.key !== key) {
       document.getElementById('sh-list').innerHTML = '<div class="page-loader"><div class="spinner"></div></div>';
       try {
+        if (_netDown()) throw new Error('offline');
         let q = _db.collection(COL.SALES);
         const TS = firebase.firestore.Timestamp;
         if (from) q = q.where('createdAt', '>=', TS.fromDate(from));
         if (to) q = q.where('createdAt', '<=', TS.fromDate(to));
-        const snap = await q.orderBy('createdAt', 'desc').get();
+        const snap = await _timeout(q.orderBy('createdAt', 'desc').get(), 15000);
         _histCache = { key, sales: snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(_saleDate) };
       } catch (e) {
         console.error(e);
-        document.getElementById('sh-list').innerHTML = `<p class="sh-empty" style="color:var(--danger)">${App.t('sh_failed')}</p>`;
-        return;
+        if (!PosOffline.count) {
+          document.getElementById('sh-list').innerHTML = `<p class="sh-empty" style="color:var(--danger)">${App.t('sh_failed')}</p>`;
+          return;
+        }
+        // offline: still show the sales saved on this device
+        _histCache = { key: '', sales: [] };
+        if (lbl) lbl.textContent = `📅 ${label} · 📡 ${App.t('pos_hist_offline')}`;
       }
     }
     _histShown = 60;
@@ -525,7 +670,14 @@ const POSModule = (() => {
     const prod = document.getElementById('sh-product')?.value || '';
     const meth = document.getElementById('sh-method')?.value || '';
     const q = (document.getElementById('sh-search')?.value || '').trim().toLowerCase();
-    return _histCache.sales.filter(x => {
+    // sales still waiting on this device are listed too (marked "waiting to sync")
+    const { from, to } = _histRange();
+    const pend = PosOffline.pendingAsSales().filter(x => { const d = _saleDate(x); return (!from || d >= from) && (!to || d <= to); });
+    const pendIds = new Set(pend.map(x => x.id));
+    const all = pend.length
+      ? [...pend, ..._histCache.sales.filter(x => !pendIds.has(x.id))].sort((a, b) => _saleDate(b) - _saleDate(a))
+      : _histCache.sales;
+    return all.filter(x => {
       const items = x.items || [];
       if (prod && !items.some(i => i.id === prod)) return false;
       if (meth === 'unpaid') { if (!(_paidOf(x) < (Number(x.totalUsd)||0) - 0.004)) return false; }
@@ -597,8 +749,9 @@ const POSModule = (() => {
       }
       const total = Number(x.totalUsd)||0, owes = Math.max(0, total - _paidOf(x));
       const items = (x.items||[]).map(i => `<span class="sh-chip${prod && i.id === prod ? ' hit' : ''}"><b>${Number(i.qty)||0}×</b> ${_esc(i.name)} <em>${Currency.formatUSD(lineOf(i))}</em></span>`).join('');
-      const meth = (x.paymentMethod || 'cash') === 'partial' ? `<span class="sh-pay partial">⊘ ${t('partial')}</span>` : `<span class="sh-pay cash">💵 ${t('cash')}</span>`;
-      html += `<div class="sh-sale">
+      const meth = ((x.paymentMethod || 'cash') === 'partial' ? `<span class="sh-pay partial">⊘ ${t('partial')}</span>` : `<span class="sh-pay cash">💵 ${t('cash')}</span>`)
+        + (x._pending ? `<span class="sh-pay sh-waiting${x._error ? ' is-error' : ''}" onclick="PosOffline.openPanel()">${x._error ? '⚠' : '⏳'} ${t('pos_q_badge')}</span>` : '');
+      html += `<div class="sh-sale${x._pending ? ' is-waiting' : ''}">
           <div class="sh-time">${_hhmm(d)}</div>
           <div class="sh-items">${items || '—'}</div>
           <div class="sh-cust">${x.customer ? `👤 ${_esc(x.customer)}` : `<span class="text-muted">${t('sh_walk_in')}</span>`}</div>
@@ -870,7 +1023,7 @@ const POSModule = (() => {
   }
 
   return {render,addById,exportProductsExcel,addToCart,updateQty,clearCart,calcChange,checkout,onSearch,onCat,openInventory,openAddProduct,openEditProduct,saveProduct,delProduct,pickImage,removeImage,onImageFile,viewImage,closeImage,toggleZoom,addFromViewer,
-          switchTab,loadHistory,renderHistory,onHistPeriod,onHistSearch,moreHistory,exportHistory};
+          switchTab,loadHistory,renderHistory,onHistPeriod,onHistSearch,moreHistory,exportHistory,softRefresh,warmScanIndex};
 })();
 
 

@@ -124,6 +124,23 @@ const App = (() => {
       sale_completed: 'Sale completed! 🎉',
       pos_tab_sell: 'Sell',
       pos_tab_history: 'Sales History',
+      pos_saved_offline: 'Sale saved on this device ✓ — it will be sent automatically when the connection returns',
+      pos_cached_products: 'Weak or no connection — using the product list saved on this device',
+      pos_hist_offline: 'Offline — showing the sales saved on this device',
+      pos_q_synced: 'All sales synced',
+      pos_q_pending: '{n} waiting to sync',
+      pos_q_syncing: 'Syncing {n}…',
+      pos_q_error: '{n} need attention',
+      pos_q_title: 'Sales waiting to sync',
+      pos_q_info: 'Every sale is saved on this device first, so selling never waits for the internet. Saved sales are sent to the server automatically, in order, as soon as the connection works — even after the app is closed and reopened. Each sale is recorded only once, with its stock update.',
+      pos_q_warn: 'Do not clear this browser\'s site data / history while sales are waiting here.',
+      pos_q_empty: 'Nothing waiting — every sale is on the server',
+      pos_q_sync_now: 'Sync now',
+      pos_q_badge: 'Waiting to sync',
+      pos_q_tries: 'attempts',
+      pos_q_synced_toast: '{n} saved sale(s) sent to the server ✓',
+      pos_q_offline_now: 'Still no connection — the sales stay saved and will be sent later',
+      offline_boot: 'Started offline — you can keep selling; sales are sent when the connection returns',
       sh_today: 'Today',
       sh_yesterday: 'Yesterday',
       sh_7d: 'Last 7 days',
@@ -710,6 +727,23 @@ const App = (() => {
       sale_completed: 'تمت عملية البيع! 🎉',
       pos_tab_sell: 'بيع',
       pos_tab_history: 'سجل المبيعات',
+      pos_saved_offline: 'تم حفظ البيع على هذا الجهاز ✓ — سيُرسل تلقائياً عند عودة الاتصال',
+      pos_cached_products: 'الاتصال ضعيف أو مقطوع — يتم استخدام قائمة المنتجات المحفوظة على هذا الجهاز',
+      pos_hist_offline: 'بدون اتصال — تظهر المبيعات المحفوظة على هذا الجهاز',
+      pos_q_synced: 'كل المبيعات مُرسلة',
+      pos_q_pending: '{n} بانتظار الإرسال',
+      pos_q_syncing: 'جارٍ إرسال {n}…',
+      pos_q_error: '{n} تحتاج انتباه',
+      pos_q_title: 'مبيعات بانتظار الإرسال',
+      pos_q_info: 'كل عملية بيع تُحفظ أولاً على هذا الجهاز، لذلك البيع لا ينتظر الإنترنت أبداً. تُرسل المبيعات المحفوظة إلى الخادم تلقائياً وبالترتيب فور عمل الاتصال — حتى بعد إغلاق التطبيق وإعادة فتحه. كل عملية بيع تُسجّل مرة واحدة فقط مع تحديث المخزون.',
+      pos_q_warn: 'لا تمسح بيانات الموقع / السجل من هذا المتصفح بينما توجد مبيعات بانتظار الإرسال.',
+      pos_q_empty: 'لا يوجد شيء بالانتظار — كل المبيعات على الخادم',
+      pos_q_sync_now: 'أرسل الآن',
+      pos_q_badge: 'بانتظار الإرسال',
+      pos_q_tries: 'محاولات',
+      pos_q_synced_toast: 'تم إرسال {n} عملية بيع محفوظة إلى الخادم ✓',
+      pos_q_offline_now: 'لا يزال الاتصال مقطوعاً — المبيعات محفوظة وستُرسل لاحقاً',
+      offline_boot: 'تم التشغيل بدون اتصال — يمكنك متابعة البيع؛ تُرسل المبيعات عند عودة الاتصال',
       sh_today: 'اليوم',
       sh_yesterday: 'أمس',
       sh_7d: 'آخر 7 أيام',
@@ -1423,27 +1457,46 @@ const App = (() => {
     try { _db.settings({ experimentalAutoDetectLongPolling: true, merge: true }); } catch (e) {}
     _auth = firebase.auth();
     if (typeof NetGuard !== 'undefined') NetGuard.init(_db);
+    if (typeof PosOffline !== 'undefined') PosOffline.init(_db);
+
+    // Offline start-up: the last settings/profile seen are kept on this device, so the
+    // app (and the POS) can open even when the internet is down. Reads that don't answer
+    // in a few seconds fall back to that copy instead of leaving a blank screen.
+    const OFF_SETTINGS = 'venus_offline_settings', OFF_PROFILE = 'venus_offline_profile_';
+    const offGet = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } };
+    const offSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+    const quick = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+    const applySettings = d => { Currency.setRate(d.dollarRate || Currency.dollarRate || 89500); AppSettings.apply(d); };
+    const loadSettings = async () => {
+      try {
+        const sd = await quick(_db.collection(COL.SETTINGS).doc('global').get(), 6000);
+        if (sd.exists) { applySettings(sd.data()); offSet(OFF_SETTINGS, sd.data()); }
+      } catch (e) { const c = offGet(OFF_SETTINGS); if (c) applySettings(c); }
+    };
 
     // Load dollar rate from settings
-    try {
-      const settingsDoc = await _db.collection(COL.SETTINGS).doc('global').get();
-      if (settingsDoc.exists) {
-        Currency.setRate(settingsDoc.data().dollarRate || 89500);
-        AppSettings.apply(settingsDoc.data());
-      }
-    } catch(e) {}
+    await loadSettings();
 
     // Listen to auth state
     _auth.onAuthStateChanged(async (firebaseUser) => {
       if (firebaseUser) {
         _user = firebaseUser;
         // settings may be readable only when signed in — refresh them now
+        await loadSettings();
         try {
-          const sd = await _db.collection(COL.SETTINGS).doc('global').get();
-          if (sd.exists) { Currency.setRate(sd.data().dollarRate || Currency.dollarRate); AppSettings.apply(sd.data()); }
-        } catch (e) {}
-        try {
-          const profileDoc = await _db.collection(COL.USERS).doc(firebaseUser.uid).get();
+          const profileReq = _db.collection(COL.USERS).doc(firebaseUser.uid).get();
+          let profileDoc;
+          try { profileDoc = await quick(profileReq, 8000); }
+          catch (netErr) {
+            const cachedProfile = offGet(OFF_PROFILE + firebaseUser.uid);
+            if (!cachedProfile || cachedProfile.active === false) throw netErr; // never seen here before → normal error path
+            profileReq.catch(() => {});
+            _profile = cachedProfile;
+            const canSell = hasPermission('pos');
+            showApp(canSell ? 'pos' : 'dashboard', { offline: true });
+            Toast.warning(t('offline_boot'));
+            return;
+          }
           if (profileDoc.exists) {
             const data = profileDoc.data();
             // Normalise active field — Firestore console may save it as string "true"
@@ -1451,6 +1504,7 @@ const App = (() => {
             if (data.active === 'true')    data.active = true;
             if (data.active === 'false')   data.active = false;
             _profile = { id: profileDoc.id, ...data };
+            offSet(OFF_PROFILE + firebaseUser.uid, _profile);
             if (_profile.active === false) {
               await _auth.signOut();
               showLogin('Your account has been disabled. Contact the administrator.');
@@ -1488,13 +1542,16 @@ const App = (() => {
   }
 
   /* ── Show App Shell ──────────────────────────────── */
-  function showApp() {
+  function showApp(startPage = 'dashboard', { offline = false } = {}) {
     document.getElementById('auth-screen').classList.add('hidden');
     document.getElementById('app-shell').classList.remove('hidden');
     setLang(_lang);
     initSidebarToggle();
     renderSidebar();
-    navigate('dashboard');
+    navigate(startPage);
+    // barcode scans on any page jump to the POS — load the product barcodes for that
+    if (hasPermission('pos') && typeof POSModule !== 'undefined' && POSModule.warmScanIndex) POSModule.warmScanIndex(_db);
+    if (offline) return;   // started offline: no welcome toast, no auto-renewals until online
     Toast.success(`${t('welcome')}, ${_profile.displayName || _profile.name || ''}!`);
     runAutoRenewals();
   }

@@ -233,6 +233,8 @@ const NetGuard = (() => {
     try {
       if (document.querySelector('.modal-overlay.open')) return;
       if (pendingWrites().length) return;
+      // POS: refresh stock + send saved sales, but keep the cart the operator is building
+      if (typeof App !== 'undefined' && App.page === 'pos' && typeof POSModule !== 'undefined' && POSModule.softRefresh) { POSModule.softRefresh(); return; }
       if (typeof App !== 'undefined' && App.profile && App.page) App.navigate(App.page);
     } catch (_) {}
   }
@@ -261,7 +263,13 @@ const NetGuard = (() => {
     btn.disabled = false; btn.classList.remove('ng-busy'); btn.removeAttribute('aria-busy');
   }
 
+  // Background work (e.g. the POS outbox sending saved sales) runs inside
+  // background(): it is not tracked, so it never locks a button or shows "saving…".
+  let _bg = 0;
+  function background(fn) { _bg++; try { return fn(); } finally { _bg--; } }
+
   function track(promise, kind) {
+    if (_bg) return promise;
     const id = ++_seq;
     const op = { kind, start: Date.now(), btn: null, slow: false };
     if (kind === 'write' && _lastClick.btn && Date.now() - _lastClick.at < 2000 && document.contains(_lastClick.btn)) {
@@ -342,5 +350,5 @@ const NetGuard = (() => {
 
   patchFirestore(); // firebase compat scripts load before this file
 
-  return { init, reconnect, check, get state() { return _state; }, get rtt() { return _rtt; } };
+  return { init, reconnect, check, background, get state() { return _state; }, get rtt() { return _rtt; } };
 })();
