@@ -6,7 +6,8 @@
 //        ← POS sales (amount paid, split over the sold items, dated by the sale)
 //        ← courses (members' payments, dated by the day they joined)
 //    out ← coach commissions on subscriptions, course coach costs & course
-//          expenses, and the gym's other expenses entered here (rent, salaries…)
+//          expenses, the capital price of the POS items sold, and the gym's other
+//          expenses entered here (rent, salaries…)
 //  Net profit = in − out. Partners get their share % of the net profit;
 //  payouts given to them are recorded, so the balance still owed is always known.
 //
@@ -26,7 +27,7 @@ const FinanceModule = (() => {
     chart_title: 'Income & net profit', mix_title: 'Where the money comes from', costs_title: 'Where the money goes',
     sports_title: 'Subscriptions by sport', products_title: 'Best-selling items', courses_title: 'Courses — net result',
     click_filter: 'Click a line to see only it', clear_filter: 'Show everything',
-    c_commission: 'Coach commissions', c_course: 'Course costs', c_rent: 'Rent', c_salaries: 'Salaries', c_utilities: 'Electricity & water',
+    pos_profit: 'POS profit', c_goods: 'Cost of items sold', c_commission: 'Coach commissions', c_course: 'Course costs', c_rent: 'Rent', c_salaries: 'Salaries', c_utilities: 'Electricity & water',
     c_stock: 'Stock purchases', c_maintenance: 'Maintenance & equipment', c_marketing: 'Marketing', c_other: 'Other',
     qty: 'qty', subs_n: 'payments', members_n: 'members',
     split_title: 'Profit split for this period', split_hint: 'Always on the whole gym\'s net profit for the chosen period (source / sport / item filters are not applied here).',
@@ -39,7 +40,7 @@ const FinanceModule = (() => {
     payouts_title: 'Payouts history', no_payouts: 'No payouts recorded yet', no_partners: 'No partners yet — add one to split the profit',
     statement: '🖨 Statement', delete_q: 'Delete this entry?', deleted: 'Deleted',
     add_expense: '+ Add expense', expense_title: 'Gym expense', category: 'Category', expenses_title: 'Other expenses in this period',
-    no_expenses: 'No other expenses in this period', expenses_hint: 'Costs that aren\'t already in the app (rent, salaries, electricity, buying stock…). They reduce the net profit before it is split.',
+    no_expenses: 'No other expenses in this period', expenses_hint: 'Costs that aren\'t already in the app (rent, salaries, electricity, buying stock…). They reduce the net profit before it is split. Items with a capital price are already deducted when they are sold — don\'t enter buying them here as well, or they are counted twice.',
     since_note: 'counts profit from {d}', stmt_title: 'Partner statement', stmt_period: 'Period', stmt_total: 'Total',
     loading_fail: 'Failed to load the finance data', amount_req: 'Enter an amount', name_req: 'Enter a name',
   };
@@ -56,7 +57,7 @@ const FinanceModule = (() => {
     chart_title: 'المداخيل وصافي الربح', mix_title: 'من أين يأتي المال', costs_title: 'أين يذهب المال',
     sports_title: 'الاشتراكات حسب الرياضة', products_title: 'الأصناف الأكثر مبيعاً', courses_title: 'الدورات — النتيجة الصافية',
     click_filter: 'اضغط على سطر لعرضه وحده', clear_filter: 'عرض الكل',
-    c_commission: 'عمولات المدربين', c_course: 'تكاليف الدورات', c_rent: 'إيجار', c_salaries: 'رواتب', c_utilities: 'كهرباء وماء',
+    pos_profit: 'ربح نقطة البيع', c_goods: 'كلفة المنتجات المباعة', c_commission: 'عمولات المدربين', c_course: 'تكاليف الدورات', c_rent: 'إيجار', c_salaries: 'رواتب', c_utilities: 'كهرباء وماء',
     c_stock: 'شراء بضاعة', c_maintenance: 'صيانة ومعدات', c_marketing: 'إعلانات', c_other: 'أخرى',
     qty: 'كمية', subs_n: 'دفعة', members_n: 'مشترك',
     split_title: 'تقسيم الربح لهذه الفترة', split_hint: 'دائماً على صافي ربح النادي كاملاً للفترة المختارة (فلاتر المصدر / الرياضة / الصنف لا تُطبَّق هنا).',
@@ -69,7 +70,7 @@ const FinanceModule = (() => {
     payouts_title: 'سجل الدفعات', no_payouts: 'لا توجد دفعات مسجلة بعد', no_partners: 'لا يوجد شركاء بعد — أضف شريكاً لتقسيم الربح',
     statement: '🖨 كشف حساب', delete_q: 'حذف هذا السجل؟', deleted: 'تم الحذف',
     add_expense: '+ إضافة مصروف', expense_title: 'مصروف للنادي', category: 'الفئة', expenses_title: 'المصاريف الأخرى في هذه الفترة',
-    no_expenses: 'لا توجد مصاريف أخرى في هذه الفترة', expenses_hint: 'مصاريف غير موجودة أصلاً في البرنامج (إيجار، رواتب، كهرباء، شراء بضاعة…). تُخصم من صافي الربح قبل تقسيمه.',
+    no_expenses: 'لا توجد مصاريف أخرى في هذه الفترة', expenses_hint: 'مصاريف غير موجودة أصلاً في البرنامج (إيجار، رواتب، كهرباء، شراء بضاعة…). تُخصم من صافي الربح قبل تقسيمه. المنتجات التي لها سعر رأس مال تُخصم كلفتها تلقائياً عند بيعها — لا تُدخل شراءها هنا أيضاً كي لا تُحتسب مرتين.',
     since_note: 'يُحتسب الربح من {d}', stmt_title: 'كشف حساب شريك', stmt_period: 'الفترة', stmt_total: 'المجموع',
     loading_fail: 'فشل تحميل البيانات المالية', amount_req: 'أدخل المبلغ', name_req: 'أدخل الاسم',
   };
@@ -87,6 +88,7 @@ const FinanceModule = (() => {
   let _raw = null;            // collections as loaded
   let _fin = { partners: [], payouts: [], expenses: [] }; // settings/finance
   let _ledger = [];           // every money movement
+  let _posLines = [];         // every sold item with its capital price (see PosProfit)
   let _f = { period: 'month', from: '', to: '', src: 'all', sport: '', product: '', course: '', group: 'auto' };
   try { Object.assign(_f, JSON.parse(localStorage.getItem(F_KEY) || '{}')); } catch (_) {}
   const saveF = () => { try { localStorage.setItem(F_KEY, JSON.stringify(_f)); } catch (_) {} };
@@ -122,16 +124,17 @@ const FinanceModule = (() => {
   }
 
   async function load() {
-    const [subs, sales, courses, sports, products, fin] = await Promise.all([
+    const [subs, sales, courses, sports, products, fin, costs] = await Promise.all([
       _db.collection(COL.SUBSCRIPTIONS).get(),
       _db.collection(COL.SALES).get(),
       _db.collection(COL.COURSES).get(),
       _db.collection(COL.SPORTS).get(),
       _db.collection(COL.PRODUCTS).get(),
       _db.collection(COL.SETTINGS).doc('finance').get().catch(() => null),
+      PosProfit.loadCosts(_db),
     ]);
     const m = s => s.docs.map(d => ({ id: d.id, ...d.data() }));
-    _raw = { subs: m(subs), sales: m(sales), courses: m(courses), sports: m(sports), products: m(products) };
+    _raw = { subs: m(subs), sales: m(sales), courses: m(courses), sports: m(sports), products: m(products), costs };
     const f = fin && fin.exists ? fin.data() : {};
     _fin = { partners: f.partners || [], payouts: f.payouts || [], expenses: f.expenses || [] };
     buildLedger();
@@ -139,7 +142,7 @@ const FinanceModule = (() => {
 
   /* ── Ledger ───────────────────────────────────────── */
   function buildLedger() {
-    const L = [];
+    const L = []; _posLines = [];
     const sportName = id => (_raw.sports.find(s => s.id === id) || {}).name;
     _raw.subs.forEach(s => {
       const paid = Number(s.amountPaid) || 0;
@@ -153,6 +156,11 @@ const FinanceModule = (() => {
       const d = x.createdAt?.toDate?.(); if (!d) return;
       const total = Number(x.totalUsd) || 0;
       const paid = Math.min(total, Number(x.amountPaid ?? total) || 0);
+      // capital price of what was sold (in full, even if the bill is only partly paid)
+      PosProfit.lines(x, _raw.costs, total > 0 ? Math.max(0, paid) / total : 1).forEach(l => {
+        _posLines.push({ ...l, date: ymd(d) });
+        if (l.cost > 0) L.push({ date: ymd(d), src: 'pos', kind: 'out', cat: 'goods', amount: l.cost, product: l.product, productName: l.name, label: l.name });
+      });
       if (!(paid > 0)) return;
       const items = (x.items || []).filter(i => (Number(i.qty) || 0) * (Number(i.priceUsd) || 0) > 0);
       const ratio = total > 0 ? paid / total : 1;
@@ -298,6 +306,8 @@ const FinanceModule = (() => {
     const [a, b] = range();
     const list = _ledger.filter(e => inR(e, a, b) && matches(e));
     const T = totals(list);
+    const showPos = _f.src === 'all' || _f.src === 'pos';
+    const ip = PosProfit.group(showPos ? _posLines.filter(l => inR(l, a, b) && (_f.src !== 'pos' || !_f.product || l.product === _f.product)) : []);
     const pr = prevRange(a, b);
     const P = pr ? totals(_ledger.filter(e => inR(e, pr[0], pr[1]) && matches(e))) : null;
     const g = groupOf(a, b);
@@ -329,6 +339,7 @@ const FinanceModule = (() => {
         <div class="fin-hero-side">
           <div class="fin-kpi"><span>${t('income')}</span><b style="color:var(--gold-400)">${$(T.in)}</b>${delta(T.in, P ? P.in : 0)}</div>
           <div class="fin-kpi"><span>${t('costs')}</span><b style="color:var(--danger)">${$(T.out)}</b></div>
+          ${showPos ? `<div class="fin-kpi"><span>${t('pos_profit')}</span><b style="color:${ip.total.profit >= 0 ? 'var(--success)' : 'var(--danger)'}">${$(ip.total.profit)}</b></div>` : ''}
           <div class="fin-kpi"><span>${t('margin')}</span><b>${T.in > 0 ? Math.round(T.net / T.in * 100) + '%' : '—'}</b></div>
           <div class="fin-kpi"><span>${t('avg_day')}</span><b>${$(T.net / nDays)}</b></div>
           ${best && best.net > 0 && buckets.length > 1 ? `<div class="fin-kpi"><span>${t('best')} · ${esc(bucketLabel(best.k, g, true))}</span><b style="color:var(--success)">${$(best.net)}</b></div>` : ''}
@@ -349,6 +360,7 @@ const FinanceModule = (() => {
         ${costsCard(list)}
         ${(_f.src === 'all' || _f.src === 'subs') ? rankCard(t('sports_title'), groupBy(list.filter(e => e.src === 'subs' && e.kind === 'in'), 'sport', 'sportName'), 'sport', COLORS.subs, t('subs_n')) : ''}
         ${(_f.src === 'all' || _f.src === 'pos') ? rankCard(t('products_title'), groupBy(list.filter(e => e.src === 'pos' && e.kind === 'in'), 'product', 'productName'), 'product', COLORS.pos, t('qty')) : ''}
+        ${showPos ? PosProfit.card(ip, { click: true, subtitle: t('click_filter') }) : ''}
         ${(_f.src === 'all' || _f.src === 'courses') ? coursesCard(list) : ''}
       </div>`;
   }

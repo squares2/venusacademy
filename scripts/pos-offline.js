@@ -107,7 +107,8 @@ const PosOffline = (() => {
   async function queueSale({ items, totalUsd, amountPaid, paymentMethod, customer }) {
     const sale = {
       id: newId(),
-      items: items.map(i => ({ id: i.id, name: i.name, qty: Number(i.qty) || 0, priceUsd: Number(i.priceUsd) || 0 })),
+      items: items.map(i => ({ id: i.id, name: i.name, qty: Number(i.qty) || 0, priceUsd: Number(i.priceUsd) || 0,
+        ...(typeof i.costUsd === 'number' ? { costUsd: i.costUsd } : {}) })),  // capital price on the day of the sale
       totalUsd, amountPaid, paymentMethod, customer: customer || '',
       soldAt: Date.now(),
       uid: (window.firebase && firebase.auth && firebase.auth().currentUser?.uid) || '',
@@ -213,6 +214,9 @@ const PosOffline = (() => {
   /* ══ Product cache + stock still owed by waiting sales ═ */
   async function cacheProducts(list) { try { await kvSet('products', { at: Date.now(), list }); } catch (_) {} }
   async function cachedProducts() { try { const v = await kvGet('products'); return v?.list ? v : null; } catch (_) { return null; } }
+  // capital prices (product id → cost), so offline sales also remember the cost
+  async function cacheCosts(obj) { try { await kvSet('costs', obj); } catch (_) {} }
+  async function cachedCosts() { try { return (await kvGet('costs')) || null; } catch (_) { return null; } }
   async function _adjustCachedStock(s) {
     // after a sale reaches the server, the cached copy must also lose that stock
     try {
@@ -323,7 +327,7 @@ const PosOffline = (() => {
 
   return {
     init, queueSale, sync, onChange, openPanel, renderChip,
-    cacheProducts, cachedProducts, applyPending, pendingQty, pendingAsSales,
+    cacheProducts, cachedProducts, cacheCosts, cachedCosts, applyPending, pendingQty, pendingAsSales,
     get count() { return _queue.length; }, get syncing() { return _syncing; },
   };
 })();

@@ -30,7 +30,9 @@ const COL = {
   ACTIVITIES:    "activities",
   SETTINGS:      "settings",
   NOTIFICATIONS: "notifications",
-  WA_QUEUE:      "wa_queue"
+  WA_QUEUE:      "wa_queue",
+  WA_TRASH:      "wa_trash",       // deleted WhatsApp Sender messages (can be restored)
+  PRODUCT_COSTS: "product_costs"   // capital price per product — kept out of "products" because the public website can read that one
 };
 
 // ── Role Definitions ────────────────────────────────

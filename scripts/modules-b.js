@@ -1,4 +1,66 @@
 // ═══════════════════════════════════════════════════
+//  VENUS GYM — Item profits (capital price ↔ sales)
+//  Capital prices live in `product_costs` ({ cost } per product id), NOT on the
+//  product, because the public website can read every product. Each sale also keeps
+//  the capital price of that day (items[].costUsd), so changing it later never
+//  rewrites past profits. Sales without it fall back to the current capital price.
+//  Used by the POS, Reports and Finance.
+// ═══════════════════════════════════════════════════
+const PosProfit = (() => {
+  const isNum = v => typeof v === 'number' && isFinite(v);
+  async function loadCosts(db) { // → { productId: cost }
+    const o = {};
+    (await db.collection(COL.PRODUCT_COSTS).get()).docs.forEach(d => { const c = d.data().cost; if (isNum(c)) o[d.id] = c; });
+    return o;
+  }
+  // One line per sold item. cost = null when no capital price is known.
+  // ratio = part of the bill that was paid (the capital is always counted in full).
+  function lines(sale, costs, ratio = 1) {
+    return (sale.items || []).filter(i => Number(i.qty) > 0).map(i => {
+      const qty = Number(i.qty), kept = isNum(i.costUsd), unit = kept ? i.costUsd : costs[i.id];
+      return { product: i.id || i.name || '—', name: i.name || '—', qty, sales: qty * (Number(i.priceUsd) || 0) * ratio,
+               cost: isNum(unit) ? qty * unit : null, est: !kept && isNum(unit) };
+    });
+  }
+  function group(list) {
+    const m = new Map(), T = { sales: 0, cost: 0, profit: 0 }, missing = new Set(); let missingSales = 0, est = false;
+    list.forEach(l => {
+      const r = m.get(l.product) || { id: l.product, name: l.name, qty: 0, sales: 0, cost: 0, profit: 0, known: false };
+      r.qty += l.qty; r.name = l.name;
+      if (l.cost === null) { r.unknown = (r.unknown || 0) + l.sales; missing.add(l.product); missingSales += l.sales; }
+      else {
+        r.known = true; r.sales += l.sales; r.cost += l.cost; r.profit += l.sales - l.cost;
+        T.sales += l.sales; T.cost += l.cost; T.profit += l.sales - l.cost; est = est || l.est;
+      }
+      m.set(l.product, r);
+    });
+    const rows = [...m.values()].sort((a, b) => (b.known - a.known) || (b.profit - a.profit) || ((b.unknown || 0) - (a.unknown || 0)));
+    return { rows, total: T, missing: missing.size, missingSales, est };
+  }
+  const pct = (p, s) => s > 0 ? Math.round(p / s * 100) + '%' : '—';
+  // click: rows get data-product (Finance filters by it)
+  function card(g, { click = false, subtitle = '' } = {}) {
+    const t = App.t.bind(App), $ = n => Currency.formatUSD(n);
+    const esc = v => String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const col = v => v >= 0 ? 'var(--success)' : 'var(--danger)';
+    return `<div class="chart-card ip-card">
+      <div class="chart-card-header"><div><div class="chart-title">${t('ip_title')}</div>${subtitle ? `<div class="chart-subtitle">${esc(subtitle)}</div>` : ''}</div></div>
+      ${g.rows.length ? `<div class="table-scroll" style="max-height:420px;overflow:auto"><table class="commission-table ip-table" style="width:100%">
+        <thead><tr>${['item','qty','sales','cost','profit','margin'].map(k => `<th>${t('ip_' + k)}</th>`).join('')}</tr></thead>
+        <tbody>${g.rows.map(r => `<tr${click ? ` class="fin-click" data-product="${esc(r.id)}"` : ''}><td>${esc(r.name)}</td><td>${Math.round(r.qty * 100) / 100}</td>
+          ${r.known ? `<td>${$(r.sales)}</td><td>${$(r.cost)}</td><td style="color:${col(r.profit)};font-weight:700">${$(r.profit)}</td><td>${pct(r.profit, r.sales)}</td>`
+                    : `<td>${$(r.unknown)}</td><td style="color:var(--warning)">${t('inv_no_cost')}</td><td>—</td><td>—</td>`}</tr>`).join('')}</tbody>
+        <tfoot><tr><td colspan="2">${t('ip_total')}</td><td>${$(g.total.sales)}</td><td>${$(g.total.cost)}</td><td style="color:${col(g.total.profit)}">${$(g.total.profit)}</td><td>${pct(g.total.profit, g.total.sales)}</td></tr></tfoot>
+      </table></div>` : `<p class="text-muted text-sm">${t('no_data')}</p>`}
+      ${g.missing ? `<div class="ip-note warn">⚠ ${t('ip_missing').replace('{n}', g.missing).replace('{v}', $(g.missingSales))}</div>` : ''}
+      ${g.est ? `<div class="ip-note">${t('ip_est')}</div>` : ''}
+    </div>`;
+  }
+  return { loadCosts, lines, group, card };
+})();
+
+
+// ═══════════════════════════════════════════════════
 //  VENUS GYM — Point of Sale Module
 // ═══════════════════════════════════════════════════
 const POSModule = (() => {
@@ -95,6 +157,7 @@ const POSModule = (() => {
       if (c && !_products.length) _setProducts(c.list);
       if (c) _flushPendingScan();
     }
+    _loadCosts();
     await loadProducts();
     switchTab(_pendingScan ? 'sell' : _savedTab());
     _flushPendingScan();
@@ -114,6 +177,17 @@ const POSModule = (() => {
     _products = PosOffline.applyPending(list).map(p => ({ ...p }));
     applyProductFilter(); // keep search/category after sales & inventory edits
     renderCart();
+  }
+
+  /* ── Capital prices: loaded beside the products (never delays selling), with a copy on
+     this device so offline sales remember the cost too. Shown only to managers. ── */
+  let _costs = {}, _costsFresh = false;
+  const _canSeeCost = () => App.hasPermission('reports');
+  async function _loadCosts() {
+    if (!_costsFresh) { const c = await PosOffline.cachedCosts(); if (c && !_costsFresh) _costs = c; }
+    if (_netDown()) return;
+    try { _costs = await PosProfit.loadCosts(_db); _costsFresh = true; PosOffline.cacheCosts(_costs); renderInventoryList(); }
+    catch (e) { console.warn('costs', e); }
   }
 
   async function loadProducts() {
@@ -164,6 +238,7 @@ const POSModule = (() => {
   function softRefresh() {
     if (!_posActive()) return;
     PosOffline.sync();
+    _loadCosts();
     loadProducts().catch(() => {});
     if (_histBuilt && document.getElementById('pos-history')?.style.display !== 'none') { _histCache = { key: '', sales: [] }; loadHistory(); }
   }
@@ -510,7 +585,7 @@ const POSModule = (() => {
 
       // Local-first: the sale is saved on this device instantly, then sent in the background
       // (sale + stock decrease together, exactly once) — see scripts/pos-offline.js
-      const sold=_cart.map(c=>({id:c.id,name:c.name,qty:c.qty,priceUsd:c.priceUsd}));
+      const sold=_cart.map(c=>({id:c.id,name:c.name,qty:c.qty,priceUsd:c.priceUsd,costUsd:_costs[c.id]}));
       await PosOffline.queueSale({ items:sold, totalUsd:total, amountPaid:paid, paymentMethod:method, customer });
 
       // show the new stock right away
@@ -825,9 +900,11 @@ const POSModule = (() => {
                 <div class="form-group"><label class="form-label">${App.t('name_generic')} <span class="required">*</span></label><input class="form-input" id="pf-name"><div class="form-error-msg"></div></div>
                 <div class="form-group"><label class="form-label">▮▯▮ ${App.t('pf_barcode')}</label><input class="form-input" id="pf-barcode" autocomplete="off" dir="ltr" placeholder="${App.t('pf_barcode_ph')}" onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('pf-price')?.focus()}"><div class="form-error-msg"></div></div>
                 <div class="form-row">
-                  <div class="form-group"><label class="form-label">${App.t('price_usd')} <span class="required">*</span></label><input class="form-input" id="pf-price" type="number" min="0"><div class="form-error-msg"></div></div>
+                  <div class="form-group"><label class="form-label">${App.t('price_usd')} <span class="required">*</span></label><input class="form-input" id="pf-price" type="number" min="0" oninput="POSModule.costHint()"><div class="form-error-msg"></div></div>
                   <div class="form-group"><label class="form-label">${App.t('stock')}</label><input class="form-input" id="pf-stock" type="number" min="0"></div>
                 </div>
+                ${_canSeeCost()?`<div class="form-group"><label class="form-label">🏷️ ${App.t('pf_cost')}</label><input class="form-input" id="pf-cost" type="number" min="0" step="0.01" placeholder="${App.t('pf_cost_ph')}" oninput="POSModule.costHint()"><div class="pf-cost-hint" id="pf-cost-hint"></div></div>`:''}
+                <div class="form-group"><label class="pf-online"><input type="checkbox" id="pf-online"><span><b>🌐 ${App.t('pf_online')}</b><small>${App.t('pf_online_hint')}</small></span></label></div>
                 <div class="form-group"><label class="form-label">${App.t('category')}</label>
                   <select class="form-select" id="pf-cat">
                     <option value="water">💧 ${App.t('cat_water')}</option><option value="food">🍎 ${App.t('cat_food')}</option>
@@ -852,7 +929,7 @@ const POSModule = (() => {
     </div>`;
   }
 
-  let _editProdId=null;
+  let _editProdId=null, _costAtOpen='';
   function openInventory(){
     renderInventoryList();
     Modal.open('modal-inventory');
@@ -860,14 +937,43 @@ const POSModule = (() => {
   function renderInventoryList(){
     const el=document.getElementById('inv-list');
     if(!el)return;
-    el.innerHTML=`<div class="table-scroll"><table class="inv-table" style="width:100%"><thead><tr><th>${App.t('inv_col_id')}</th><th></th><th>${App.t('name_generic')}</th><th>${App.t('category')}</th><th>${App.t('price_generic')}</th><th>${App.t('stock')}</th><th>${App.t('actions')}</th></tr></thead><tbody>${
-      [..._products].sort((a,b)=>(Number(a.itemNo)||1e9)-(Number(b.itemNo)||1e9)).map(p=>`<tr>
+    el.innerHTML=`<div class="table-scroll"><table class="inv-table" style="width:100%"><thead><tr><th>${App.t('inv_col_id')}</th><th></th><th>${App.t('name_generic')}</th><th>${App.t('category')}</th><th>${App.t('price_generic')}</th>${_canSeeCost()?`<th>${App.t('inv_col_cost')}</th>`:''}<th>${App.t('stock')}</th><th title="${App.t('pf_online_hint')}">🌐 ${App.t('pf_online')}</th><th>${App.t('actions')}</th></tr></thead><tbody>${
+      [..._products].sort((a,b)=>(Number(a.itemNo)||1e9)-(Number(b.itemNo)||1e9)).map(p=>`<tr class="${p.online===false?'is-offline':''}">
         <td dir="ltr" style="font-weight:800;color:var(--gold-400);white-space:nowrap">${p.itemNo?`#${p.itemNo}`:'—'}</td>
         <td><span class="inv-thumb" data-cat="${_esc(p.category||'other')}" onclick="POSModule.openEditProduct('${p.id}')">${p.image?`<img src="${p.image}" alt="">`:catIcon(p.category)}</span></td>
-        <td><b>${_esc(p.name)}</b>${p.barcode?`<div dir="ltr" style="font-size:12px;color:var(--text-muted);font-family:monospace">▮▯▮ ${_esc(p.barcode)}</div>`:''}${p.description?`<div style="font-size:12px;color:var(--text-muted);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${_esc(p.description)}">${_esc(p.description)}</div>`:''}</td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td><td>${p.stock??'∞'}</td>
+        <td><b>${_esc(p.name)}</b>${p.barcode?`<div dir="ltr" style="font-size:12px;color:var(--text-muted);font-family:monospace">▮▯▮ ${_esc(p.barcode)}</div>`:''}${p.description?`<div style="font-size:12px;color:var(--text-muted);max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${_esc(p.description)}">${_esc(p.description)}</div>`:''}</td><td>${catIcon(p.category)} ${catLabel(p.category)}</td><td>${Currency.formatUSD(p.priceUsd)}</td>${_canSeeCost()?`<td>${_costCell(p)}</td>`:''}<td>${p.stock??'∞'}</td>
+        <td><label class="inv-online" title="${App.t('pf_online_hint')}"><input type="checkbox" aria-label="${App.t('pf_online')}" ${p.online===false?'':'checked'} onchange="POSModule.setOnline('${p.id}',this)"></label></td>
         <td style="white-space:nowrap"><button class="btn btn-outline btn-sm" title="${App.t('edit')}" onclick="POSModule.openEditProduct('${p.id}')">✏️</button>
             <button class="btn btn-danger btn-sm" onclick="POSModule.delProduct('${p.id}','${_esc(p.name).replace(/'/g,"\\'")}')">🗑</button></td></tr>`).join('')
     }</tbody></table></div>`;
+  }
+
+  function _costCell(p){
+    const c=_costs[p.id];
+    if(typeof c!=='number') return `<span style="color:var(--text-muted);font-size:12px">${App.t('inv_no_cost')}</span>`;
+    const pr=(Number(p.priceUsd)||0)-c;
+    return `${Currency.formatUSD(c)}<div class="inv-profit${pr<0?' neg':''}" dir="ltr">${pr<0?'−':'+'}${Currency.formatUSD(Math.abs(pr))}</div>`;
+  }
+  // live "profit per item" under the capital price field
+  function costHint(){
+    const el=document.getElementById('pf-cost-hint'), inp=document.getElementById('pf-cost'); if(!el||!inp) return;
+    const price=Number(document.getElementById('pf-price').value)||0;
+    if(inp.value.trim()===''||!(price>0)){ el.textContent=''; return; }
+    const pr=price-(Number(inp.value)||0);
+    el.classList.toggle('neg',pr<0);
+    el.textContent=App.t('pf_cost_hint').replace('{p}',(pr<0?'−':'')+Currency.formatUSD(Math.abs(pr))).replace('{m}',Math.round(pr/price*100));
+  }
+  // tick / untick "Online" straight from the inventory list
+  async function setOnline(id,box){
+    const on=box.checked; box.disabled=true;
+    try{
+      await _db.collection(COL.PRODUCTS).doc(id).update({online:on});
+      [_products,_serverProducts||[]].forEach(l=>{ const p=l.find(x=>x.id===id); if(p) p.online=on; });
+      if(_serverProducts) PosOffline.cacheProducts(_serverProducts);
+      box.closest('tr')?.classList.toggle('is-offline',!on);
+      Toast.success(App.t(on?'inv_online_on':'inv_online_off'));
+    }catch(e){ console.error(e); box.checked=!on; Toast.error(App.t('error_generic')); }
+    finally{ box.disabled=false; }
   }
 
   /* ── Product image (chosen from the computer, compressed in the browser and saved on the product) ── */
@@ -915,6 +1021,9 @@ const POSModule = (() => {
     document.getElementById('pf-stock').value=p.stock??'';
     document.getElementById('pf-cat').value=p.category||'water';
     document.getElementById('pf-desc').value=p.description||'';
+    document.getElementById('pf-online').checked=p.online!==false;
+    const costEl=document.getElementById('pf-cost'); if(costEl){ costEl.value=(p.id&&_costs[p.id])??''; _costAtOpen=costEl.value; }
+    costHint();
     _pfImage=p.image||''; _showImage();
   }
   function openAddProduct(){_editProdId=null;_fillProductForm();document.getElementById('prod-modal-title').textContent=App.t('add_product_title');Modal.open('modal-product');}
@@ -929,10 +1038,21 @@ const POSModule = (() => {
       const dup=_products.find(x=>x.id!==_editProdId && _bc(x.barcode)===_bc(barcode));
       if(dup){ Toast.warning(App.t('pf_barcode_dup').replace('{name}',dup.name||'')); document.getElementById('pf-barcode').focus(); return; }
     }
-    const data={name:document.getElementById('pf-name').value.trim(),priceUsd:Number(document.getElementById('pf-price').value)||0,stock:Number(document.getElementById('pf-stock').value)||null,category:document.getElementById('pf-cat').value,description:document.getElementById('pf-desc').value.trim(),updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
+    const data={name:document.getElementById('pf-name').value.trim(),priceUsd:Number(document.getElementById('pf-price').value)||0,stock:document.getElementById('pf-stock').value.trim()===''?null:(Number(document.getElementById('pf-stock').value)||0),category:document.getElementById('pf-cat').value,description:document.getElementById('pf-desc').value.trim(),online:document.getElementById('pf-online').checked,updatedAt:firebase.firestore.FieldValue.serverTimestamp()};
+    const ref=_editProdId?_db.collection(COL.PRODUCTS).doc(_editProdId):_db.collection(COL.PRODUCTS).doc();
+    const batch=_db.batch();
+    // capital price is saved apart from the product (the public website can read products)
+    const costEl=document.getElementById('pf-cost');
+    const cost=costEl&&costEl.value!==_costAtOpen?(costEl.value.trim()===''?null:Math.max(0,Number(costEl.value)||0)):undefined; // undefined = not changed / not allowed → leave it
+    const costRef=_db.collection(COL.PRODUCT_COSTS).doc(ref.id);
+    if(cost===null) batch.delete(costRef);
+    else if(cost!==undefined) batch.set(costRef,{cost,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
     try{
-      if(!_editProdId){ if(_pfImage) data.image=_pfImage; if(barcode) data.barcode=barcode; data.itemNo=_maxItemNo()+1; data.createdAt=firebase.firestore.FieldValue.serverTimestamp(); await _db.collection(COL.PRODUCTS).add(data); }
-      else{ data.image=_pfImage||firebase.firestore.FieldValue.delete(); data.barcode=barcode||firebase.firestore.FieldValue.delete(); await _db.collection(COL.PRODUCTS).doc(_editProdId).update(data); }
+      if(!_editProdId){ if(_pfImage) data.image=_pfImage; if(barcode) data.barcode=barcode; data.itemNo=_maxItemNo()+1; data.createdAt=firebase.firestore.FieldValue.serverTimestamp(); batch.set(ref,data); }
+      else{ data.image=_pfImage||firebase.firestore.FieldValue.delete(); data.barcode=barcode||firebase.firestore.FieldValue.delete(); batch.update(ref,data); }
+      await batch.commit();
+      if(cost===null) delete _costs[ref.id]; else if(cost!==undefined) _costs[ref.id]=cost;
+      PosOffline.cacheCosts(_costs);
     }catch(e){console.error(e);Toast.error(App.t('error_generic'));return;}
     // keep cart rows in step with the edited product (name / price / picture)
     _cart.forEach(c=>{ if(c.id===_editProdId){ c.name=data.name; c.priceUsd=data.priceUsd; c.category=data.category; c.image=_pfImage||''; } });
@@ -1022,7 +1142,7 @@ const POSModule = (() => {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
 
-  return {render,addById,exportProductsExcel,addToCart,updateQty,clearCart,calcChange,checkout,onSearch,onCat,openInventory,openAddProduct,openEditProduct,saveProduct,delProduct,pickImage,removeImage,onImageFile,viewImage,closeImage,toggleZoom,addFromViewer,
+  return {render,addById,exportProductsExcel,addToCart,updateQty,clearCart,calcChange,checkout,onSearch,onCat,openInventory,openAddProduct,openEditProduct,saveProduct,costHint,setOnline,delProduct,pickImage,removeImage,onImageFile,viewImage,closeImage,toggleZoom,addFromViewer,
           switchTab,loadHistory,renderHistory,onHistPeriod,onHistSearch,moreHistory,exportHistory,softRefresh,warmScanIndex};
 })();
 
@@ -1107,12 +1227,13 @@ const ReportsModule = (() => {
     const inRange = x => { const d = x.createdAt?.toDate?.(); return !!d && d >= fromDate && d <= toDate; };
 
     try {
-      const [subSnap, coSnap, subScSnap, salesSnap, courseSnap] = await Promise.all([
+      const [subSnap, coSnap, subScSnap, salesSnap, courseSnap, itemCosts] = await Promise.all([
         _db.collection(COL.SUBSCRIBERS).get(),
         _db.collection(COL.COACHES).get(),
         _db.collection(COL.SUBSCRIPTIONS).get(),
         _db.collection(COL.SALES).get(),
         _db.collection(COL.COURSES).get(),
+        PosProfit.loadCosts(_db),
       ]);
 
       const subs = subScSnap.docs.map(d=>({id:d.id,...d.data()}));
@@ -1125,6 +1246,7 @@ const ReportsModule = (() => {
 
       const revenue = periodSubs.reduce((t,s)=>t+(s.amountPaid||0),0);
       const salesRev = periodSales.reduce((t,s)=>t+(s.totalUsd||0),0);
+      const itemProfit = PosProfit.group(periodSales.flatMap(s=>PosProfit.lines(s,itemCosts)));
       const renewedIds = SubLife.supersededIds(subs); // older periods that already have a follow-up
       const live = s => !s.frozen && !renewedIds.has(s.id);
       const active = subs.filter(s=>live(s)&&!DateUtil.isExpired(s.endDate)).length;
@@ -1160,7 +1282,7 @@ const ReportsModule = (() => {
       const coachCommissionTotal = periodSubs.reduce((t,s)=>t+(s.coachName?(s.amountPaid||0)*(s.coachCommission||0)/100:0),0);
       const courseCostsTotal = courseCoachCost + courseExpenseTotal;
       const totalRevenue = revenue + salesRev + courseRevenue;
-      const totalOutgoings = coachCommissionTotal + courseCostsTotal;
+      const totalOutgoings = coachCommissionTotal + courseCostsTotal + itemProfit.total.cost;
       const netProfit = totalRevenue - totalOutgoings;
 
       // KPIs
@@ -1171,8 +1293,10 @@ const ReportsModule = (() => {
         {icon:'💵',value:Currency.formatUSD(totalRevenue),label:App.t('total_revenue'),change:'',color:'var(--gold-400)'},
         {icon:'🤝',value:Currency.formatUSD(coachCommissionTotal),label:App.t('coach_commissions'),change:'',color:'var(--warning)'},
         {icon:'🧾',value:Currency.formatUSD(courseCostsTotal),label:App.t('course_costs_kpi'),change:'',color:'var(--warning)'},
+        {icon:'🏷️',value:Currency.formatUSD(itemProfit.total.cost),label:App.t('ip_cost_kpi'),change:'',color:'var(--warning)'},
         {icon:'📤',value:Currency.formatUSD(totalOutgoings),label:App.t('total_outgoings'),change:'',color:'var(--danger)'},
         {icon:'📈',value:Currency.formatUSD(netProfit),label:App.t('total_net_profit'),change:'',color:netProfit>=0?'var(--success)':'var(--danger)'},
+        {icon:'💹',value:Currency.formatUSD(itemProfit.total.profit),label:App.t('ip_profit_kpi'),change:'',color:itemProfit.total.profit>=0?'var(--success)':'var(--danger)'},
         {icon:'👥',value:active,label:App.t('active_subs'),change:''},
         {icon:'📚',value:activeCourses,label:App.t('active_courses_lbl'),change:''},
         {icon:'⚠️',value:expiring,label:App.t('expiring_soon_lbl').replace('{n}',AppSettings.expiringDays),change:''},
@@ -1247,7 +1371,10 @@ const ReportsModule = (() => {
           <div class="detail-row"><span class="detail-label">${App.t('total_transactions')}</span><span class="detail-value">${periodSales.length}</span></div>
           <div class="detail-row"><span class="detail-label">${App.t('total_revenue')}</span><span class="detail-value" style="color:var(--gold-400)">${Currency.formatUSD(salesRev)}</span></div>
           <div class="detail-row"><span class="detail-label">${App.t('avg_per_sale')}</span><span class="detail-value">${Currency.formatUSD(periodSales.length?salesRev/periodSales.length:0)}</span></div>
+          <div class="detail-row"><span class="detail-label">${App.t('ip_cost_kpi')}</span><span class="detail-value" style="color:var(--warning)">${Currency.formatUSD(itemProfit.total.cost)}</span></div>
+          <div class="detail-row"><span class="detail-label">${App.t('ip_profit_kpi')}</span><span class="detail-value" style="color:${itemProfit.total.profit>=0?'var(--success)':'var(--danger)'};font-weight:700">${Currency.formatUSD(itemProfit.total.profit)}</span></div>
         </div>
+        ${PosProfit.card(itemProfit,{subtitle:periodLabel})}
         <div class="chart-card">
           <div class="chart-card-header">
             <div><div class="chart-title">${App.t('revenue_mix_title')}</div><div class="chart-subtitle">${periodLabel}</div></div>

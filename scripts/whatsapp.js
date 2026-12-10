@@ -45,8 +45,12 @@ const WaI18n = (() => {
     install_5: 'Reload this page — the badge above turns green.',
     tip: 'Keep Chrome open and the computer awake while sending. Messages go out slowly on purpose (random pause between each) to look natural.',
     sel_all: 'Select all', selected: 'selected', send_sel: 'Send selected', skip_sel: 'Skip', retry_sel: 'Move to pending', del_sel: 'Delete',
-    del_sel_title: 'Delete messages', del_sel_msg: 'Delete {n} selected message(s)? This cannot be undone.',
-    bulk_done: 'message(s) updated', bulk_deleted: 'message(s) deleted', sending_sel: 'Sending only the selected messages…',
+    del_sel_title: 'Move to trash', del_sel_msg: 'Move {n} selected message(s) to the trash? You can restore them from the Trash tab.',
+    bulk_done: 'message(s) updated', bulk_deleted: 'message(s) moved to the trash',
+    st_trash: 'Trash', trash_hint: 'Deleted messages stay here and are never sent. Restore puts a message back where it was.',
+    trash_moved: 'Moved to the trash', restore: 'Restore', restored: 'message(s) restored', purge: 'Delete forever',
+    purge_title: 'Delete forever', purge_msg: 'Permanently delete {n} message(s)? This cannot be undone.', purged: 'message(s) permanently deleted',
+    deleted_when: 'Deleted', deleted_by: 'by', was: 'Was', sending_sel: 'Sending only the selected messages…',
     f_search: 'Subscriber name or phone…', f_sport_all: 'All sports', f_type_all: 'All types', f_date_all: 'Any date',
     f_today: 'Today', f_yesterday: 'Yesterday', f_last7: 'Last 7 days', f_last30: 'Last 30 days', f_this_month: 'This month', f_last_month: 'Last month', f_custom: 'Custom range…',
     f_from: 'From', f_to: 'To', f_clear: 'Clear filters', f_showing: 'Showing {n} of {t}',
@@ -98,8 +102,12 @@ const WaI18n = (() => {
     install_5: 'أعد تحميل هذه الصفحة — ستتحول الشارة أعلاه إلى الأخضر.',
     tip: 'أبقِ المتصفح مفتوحاً والكمبيوتر يعمل أثناء الإرسال. الرسائل تُرسل ببطء عمداً (توقف عشوائي بين كل رسالة) لتبدو طبيعية.',
     sel_all: 'تحديد الكل', selected: 'محدد', send_sel: 'إرسال المحدد', skip_sel: 'تخطي', retry_sel: 'إرجاع للانتظار', del_sel: 'حذف',
-    del_sel_title: 'حذف الرسائل', del_sel_msg: 'حذف {n} رسالة/رسائل محددة؟ لا يمكن التراجع عن ذلك.',
-    bulk_done: 'رسالة/رسائل تم تحديثها', bulk_deleted: 'رسالة/رسائل تم حذفها', sending_sel: 'جارٍ إرسال الرسائل المحددة فقط…',
+    del_sel_title: 'نقل إلى سلة المحذوفات', del_sel_msg: 'نقل {n} رسالة/رسائل محددة إلى سلة المحذوفات؟ يمكنك استعادتها من تبويب «المحذوفات».',
+    bulk_done: 'رسالة/رسائل تم تحديثها', bulk_deleted: 'رسالة/رسائل نُقلت إلى سلة المحذوفات',
+    st_trash: 'المحذوفات', trash_hint: 'الرسائل المحذوفة تبقى هنا ولا تُرسل أبداً. «استعادة» تُعيد الرسالة إلى مكانها السابق.',
+    trash_moved: 'نُقلت إلى سلة المحذوفات', restore: 'استعادة', restored: 'رسالة/رسائل تمت استعادتها', purge: 'حذف نهائي',
+    purge_title: 'حذف نهائي', purge_msg: 'حذف {n} رسالة/رسائل نهائياً؟ لا يمكن التراجع عن ذلك.', purged: 'رسالة/رسائل حُذفت نهائياً',
+    deleted_when: 'حُذفت', deleted_by: 'بواسطة', was: 'كانت', sending_sel: 'جارٍ إرسال الرسائل المحددة فقط…',
     f_search: 'اسم المشترك أو رقمه…', f_sport_all: 'كل الرياضات', f_type_all: 'كل الأنواع', f_date_all: 'أي تاريخ',
     f_today: 'اليوم', f_yesterday: 'أمس', f_last7: 'آخر 7 أيام', f_last30: 'آخر 30 يوماً', f_this_month: 'هذا الشهر', f_last_month: 'الشهر الماضي', f_custom: 'فترة مخصصة…',
     f_from: 'من', f_to: 'إلى', f_clear: 'مسح الفلاتر', f_showing: 'عرض {n} من {t}',
@@ -120,7 +128,7 @@ const WaI18n = (() => {
 
 /* ═══════════════════════════════════════════════════ */
 const WaQueue = (() => {
-  const COL_Q = 'wa_queue';
+  const COL_Q = COL.WA_QUEUE, COL_T = COL.WA_TRASH;
   const TYPES = ['expiring', 'unpaid', 'renewal', 'payment', 'reminder'];
   const PLACEHOLDERS = {
     expiring: ['name', 'sport', 'start', 'end', 'days_left', 'months', 'amount', 'gym'],
@@ -203,9 +211,11 @@ const WaQueue = (() => {
     }
     const text = render(cfg.template, fullVars);
     const ref = db.collection(COL_Q).doc(safeId(key));
+    const trashRef = db.collection(COL_T).doc(ref.id);
     return db.runTransaction(async tx => {
       const snap = await tx.get(ref);
       if (snap.exists) return null;
+      if ((await tx.get(trashRef)).exists) return null; // deleted on purpose → a new scan must not bring it back
       tx.set(ref, {
         type, key, subscriberId: subscriberId || null, name: name || '', phone: num, text,
         sports: Array.isArray(sports) ? sports : (vars && vars.sport ? [vars.sport] : []),
@@ -433,7 +443,33 @@ const WaQueue = (() => {
     await Promise.all(snap.docs.map(d => d.ref.update({ status: 'failed', error: 'interrupted' })));
   }
 
-  return { COL_Q, TYPES, PLACEHOLDERS, DEFAULTS, getSettings, invalidate, render, normalizePhone,
+  /* ── Trash: deleted messages move to `wa_trash` (same id) and can be put back ── */
+  async function _batched(db, items, apply) {
+    for (let i = 0; i < items.length; i += 200) {
+      const b = db.batch();
+      items.slice(i, i + 200).forEach(x => apply(b, x));
+      await b.commit();
+    }
+  }
+  // items: queue messages as loaded ({ id, ...data })
+  function toTrash(db, items, by) {
+    return _batched(db, items, (b, { id, ...data }) => {
+      b.set(db.collection(COL_T).doc(id), { ...data, deletedAt: firebase.firestore.FieldValue.serverTimestamp(), deletedDate: DateUtil.today(), deletedBy: by || '' });
+      b.delete(db.collection(COL_Q).doc(id));
+    });
+  }
+  // items: trash documents as stored ({ id, ...data })
+  function restore(db, items) {
+    return _batched(db, items, (b, { id, deletedAt, deletedDate, deletedBy, ...data }) => {
+      // deleted in the middle of sending → we can't know if it went out, so never re-send it automatically
+      if (data.status === 'sending') { data.status = 'failed'; data.error = 'interrupted'; }
+      b.set(db.collection(COL_Q).doc(id), data);
+      b.delete(db.collection(COL_T).doc(id));
+    });
+  }
+  function purge(db, items) { return _batched(db, items, (b, x) => b.delete(db.collection(COL_T).doc(x.id))); }
+
+  return { COL_Q, COL_T, toTrash, restore, purge, TYPES, PLACEHOLDERS, DEFAULTS, getSettings, invalidate, render, normalizePhone,
            enqueue, onPayment, onRenewal, queueUnpaid, queueReminder, scan, autoScan, recheck, nextPending, countSentToday, mark, recoverInterrupted };
 })();
 
@@ -552,7 +588,7 @@ const WaSender = (() => {
 const WaPage = (() => {
   const L = WaI18n.t;
   let _sel = new Set();
-  let _db, _items = [], _tab = 'pending', _unsubSnap = null, _unsubSender = null, _tick = null, _waTab = false, _sentToday = 0, _limit = 40;
+  let _db, _items = [], _live = [], _trash = [], _tab = 'pending', _unsubSnap = null, _unsubTrash = null, _unsubSender = null, _tick = null, _waTab = false, _sentToday = 0, _limit = 40;
   const TYPE_ICON = { expiring: '⏳', unpaid: '💸', renewal: '🔁', payment: '✅', reminder: '⏰' };
 
   /* ── Filters (subscriber / sport / type / date) ───────
@@ -598,8 +634,10 @@ const WaPage = (() => {
       default: return null;
     }
   }
-  // Sent messages are filtered by the day they were sent, the rest by the day they were queued
+  // Sent messages are filtered by the day they were sent, deleted ones by the day they were
+  // deleted, the rest by the day they were queued
   function itemDate(x) {
+    if (x.status === 'trash') return x.deletedDate || '';
     if (x.status === 'sent' && x.sentDate) return x.sentDate;
     if (x.createdDate) return x.createdDate;
     const d = x.createdAt?.toDate?.(); return d ? ymd(d) : '';
@@ -647,12 +685,18 @@ const WaPage = (() => {
     _tick = setInterval(() => { if (!document.getElementById('wa-control')) return cleanup(); if (WaSender.state.nextAt) renderControl(); }, 1000);
     _unsubSnap = db.collection(WaQueue.COL_Q).orderBy('createdAt', 'desc').limit(400).onSnapshot(snap => {
       if (!document.getElementById('wa-list')) return cleanup();
-      _items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      _sentToday = _items.filter(x => x.sentDate === DateUtil.today()).length;
-      renderStatus(); renderSportOptions(); renderTabs(); renderList(); renderControl();
+      _live = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      _sentToday = _live.filter(x => x.sentDate === DateUtil.today()).length;
+      _refresh();
     }, () => {
       document.getElementById('wa-list').innerHTML = `<p style="color:var(--danger)">${App.t('failed_load_data')}</p>`;
     });
+    _unsubTrash = db.collection(WaQueue.COL_T).orderBy('deletedAt', 'desc').limit(400).onSnapshot(snap => {
+      if (!document.getElementById('wa-list')) return cleanup();
+      // shown with status 'trash'; the stored status is kept in `was` and comes back on restore
+      _trash = snap.docs.map(d => { const x = d.data(); return { id: d.id, ...x, was: x.status, status: 'trash' }; });
+      _refresh();
+    }, e => console.error('WhatsApp trash', e));
 
     WaQueue.getSettings(db).then(s => { _limit = s.sender.dailyLimit; renderStatus(); });
     renderControl(); renderInstall(); renderFilters();
@@ -661,8 +705,14 @@ const WaPage = (() => {
     WaQueue.autoScan(db).catch(() => {});
   }
 
+  function _refresh() {
+    _items = [..._live, ..._trash];
+    renderStatus(); renderSportOptions(); renderTabs(); renderList(); renderControl();
+  }
+
   function cleanup() {
     if (_unsubSnap) { _unsubSnap(); _unsubSnap = null; }
+    if (_unsubTrash) { _unsubTrash(); _unsubTrash = null; }
     if (_unsubSender) { _unsubSender(); _unsubSender = null; }
     if (_tick) { clearInterval(_tick); _tick = null; }
   }
@@ -725,8 +775,8 @@ const WaPage = (() => {
     const el = document.getElementById('wa-tabs'); if (!el) return;
     const src = _filtered();
     const c = s => src.filter(x => (s === 'failed' ? (x.status === 'failed') : x.status === s) || (s === 'pending' && x.status === 'sending')).length;
-    el.innerHTML = ['pending', 'sent', 'failed', 'skipped'].map(s =>
-      `<button class="wa-tab ${_tab === s ? 'active' : ''}" onclick="WaPage.setTab('${s}')">${L('st_' + s)} <span>${c(s)}</span></button>`).join('');
+    el.innerHTML = ['pending', 'sent', 'failed', 'skipped', 'trash'].map(s =>
+      `<button class="wa-tab ${s === 'trash' ? 'wa-tab-trash ' : ''}${_tab === s ? 'active' : ''}" onclick="WaPage.setTab('${s}')">${s === 'trash' ? '🗑 ' : ''}${L('st_' + s)} <span>${c(s)}</span></button>`).join('');
   }
 
   function renderList() {
@@ -734,9 +784,10 @@ const WaPage = (() => {
     const list = _tabList();
     const ids = new Set(_selectable().map(x => x.id));
     _sel.forEach(id => { if (!ids.has(id)) _sel.delete(id); });
-    if (!list.length) { el.innerHTML = `<p class="text-muted" style="padding:24px 4px">${L('empty')}</p>`; return; }
+    const hint = _tab === 'trash' ? `<div class="wa-tip wa-trash-hint">♻️ ${L('trash_hint')}</div>` : '';
+    if (!list.length) { el.innerHTML = `${hint}<p class="text-muted" style="padding:24px 4px">${L('empty')}</p>`; return; }
     const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    el.innerHTML = `<div class="wa-bulk" id="wa-bulk"></div>` + list.map(x => {
+    el.innerHTML = `${hint}<div class="wa-bulk" id="wa-bulk"></div>` + list.map(x => {
       const err = x.error ? `<span class="wa-err">${L('err_' + x.error) !== 'err_' + x.error ? L('err_' + x.error) : esc(x.error)}</span>` : '';
       const when = x.sentAt?.toDate?.() || x.createdAt?.toDate?.();
       const manual = x.phone ? `<a class="btn btn-ghost btn-sm" target="_blank" href="https://wa.me/${x.phone}?text=${encodeURIComponent(x.text || '')}">💬 ${L('manual')}</a>` : '';
@@ -749,7 +800,12 @@ const WaPage = (() => {
         sent: '',
         failed: `<button class="btn btn-outline btn-sm" onclick="WaPage.setStatus('${x.id}','pending')">↻ ${L('retry')}</button>${manual}`,
         skipped: `${x.phone ? `<button class="btn btn-outline btn-sm" onclick="WaPage.setStatus('${x.id}','pending')">↻ ${L('retry')}</button>` : ''}${manual}`,
+        trash: `<button class="btn btn-outline btn-sm" onclick="WaPage.restore('${x.id}')">♻️ ${L('restore')}</button>`,
       }[x.status] || '';
+      const inTrash = x.status === 'trash';
+      const whenTxt = inTrash
+        ? `🗑 ${L('deleted_when')} ${DateUtil.timeAgo((x.deletedAt?.toDate?.() || new Date()).getTime())}${x.deletedBy ? ` ${L('deleted_by')} ${esc(x.deletedBy)}` : ''}`
+        : (when ? DateUtil.timeAgo(when.getTime()) : '');
       return `
         <div class="wa-item wa-${x.status} ${_sel.has(x.id) ? 'is-selected' : ''}" data-wid="${x.id}">
           <div class="wa-item-head">
@@ -757,12 +813,13 @@ const WaPage = (() => {
             <span class="wa-type wa-type-${x.type}">${TYPE_ICON[x.type] || '💬'} ${L('type_' + x.type)}</span>
             <b class="wa-name">${esc(x.name) || '—'}</b>
             <span class="wa-phone">${x.phone ? (typeof PhoneInput!=='undefined' ? PhoneInput.display('+' + x.phone, {small:true}) : '+' + x.phone) : ''}</span>
-            <span class="wa-when">${when ? DateUtil.timeAgo(when.getTime()) : ''}</span>
+            ${inTrash ? `<span class="wa-was">${L('was')}: ${L('st_' + x.was)}</span>` : ''}
+            <span class="wa-when"${inTrash ? ' dir="auto"' : ''}>${whenTxt}</span>
             ${x.status === 'sending' ? `<span class="wa-sending">⏳ ${L('st_sending')}</span>` : ''}
             ${err}
           </div>
           <div class="wa-text" dir="auto">${esc(x.text).replace(/\n/g, '<br>')}</div>
-          <div class="wa-actions">${actions}<button class="btn btn-ghost btn-sm wa-del" title="${L('del')}" onclick="WaPage.remove('${x.id}')">🗑</button></div>
+          <div class="wa-actions">${actions}<button class="btn btn-ghost btn-sm wa-del" title="${L(inTrash ? 'purge' : 'del')}" onclick="WaPage.${inTrash ? 'purge' : 'remove'}('${x.id}')">${inTrash ? `✕ ${L('purge')}` : '🗑'}</button></div>
         </div>`;
     }).join('');
     renderBulk();
@@ -858,6 +915,7 @@ const WaPage = (() => {
       failed:  `<button class="btn btn-outline btn-sm" ${dis} onclick="WaPage.bulkStatus('pending')">↻ ${L('retry_sel')}</button>`,
       skipped: `<button class="btn btn-outline btn-sm" ${dis} onclick="WaPage.bulkStatus('pending')">↻ ${L('retry_sel')}</button>`,
       sent: '',
+      trash: `<button class="btn btn-primary btn-sm" ${dis} onclick="WaPage.bulkRestore()">♻️ ${L('restore')}</button>`,
     }[_tab] || '';
     el.innerHTML = `
       <label class="wa-bulk-all">
@@ -867,7 +925,9 @@ const WaPage = (() => {
       <span class="wa-bulk-n">${n} ${L('selected')}</span>
       <div class="wa-bulk-actions">
         ${acts}
-        <button class="btn btn-danger btn-sm" ${dis} onclick="WaPage.bulkDelete()">🗑 ${L('del_sel')}</button>
+        ${_tab === 'trash'
+          ? `<button class="btn btn-danger btn-sm" ${dis} onclick="WaPage.bulkPurge()">✕ ${L('purge')}</button>`
+          : `<button class="btn btn-danger btn-sm" ${dis} onclick="WaPage.bulkDelete()">🗑 ${L('del_sel')}</button>`}
         ${n ? `<button class="btn btn-ghost btn-sm" title="✕" onclick="WaPage.selectAll(false)">✕</button>` : ''}
       </div>`;
     const cbAll = el.querySelector('#wa-sel-all');
@@ -902,13 +962,46 @@ const WaPage = (() => {
       type: 'danger', confirmText: `${L('del_sel')} (${items.length})`,
       onConfirm: async () => {
         try {
-          await _commit(items, (b, ref) => b.delete(ref));
+          await WaQueue.toTrash(_db, items, _who());
           _sel.clear();
           Toast.success(`${items.length} ${L('bulk_deleted')}`);
         } catch (e) { console.error(e); Toast.error(App.t('error_generic')); }
       },
     });
   }
+
+  /* ── Trash ────────────────────────────────────────── */
+  const _who = () => App.profile?.name || App.profile?.email || '';
+  // trash rows on screen → documents as stored (real status back, view-only field removed)
+  const _stored = items => items.map(({ was, ...x }) => ({ ...x, status: was }));
+
+  async function _restoreItems(items) {
+    if (!items.length) return;
+    try {
+      await WaQueue.restore(_db, _stored(items));
+      _sel.clear();
+      Toast.success(`${items.length} ${L('restored')}`);
+    } catch (e) { console.error(e); Toast.error(App.t('error_generic')); }
+  }
+  function _purgeItems(items) {
+    if (!items.length) return;
+    Modal.confirm({
+      title: L('purge_title'),
+      message: L('purge_msg').replace('{n}', `<strong>${items.length}</strong>`),
+      type: 'danger', confirmText: `${L('purge')} (${items.length})`,
+      onConfirm: async () => {
+        try {
+          await WaQueue.purge(_db, items);
+          _sel.clear();
+          Toast.success(`${items.length} ${L('purged')}`);
+        } catch (e) { console.error(e); Toast.error(App.t('error_generic')); }
+      },
+    });
+  }
+  const restore = id => _restoreItems(_trash.filter(x => x.id === id));
+  const purge = id => _purgeItems(_trash.filter(x => x.id === id));
+  const bulkRestore = () => _restoreItems(_selItems());
+  const bulkPurge = () => _purgeItems(_selItems());
 
   function sendSelected() {
     if (WaSender.state.running) return;
@@ -940,7 +1033,13 @@ const WaPage = (() => {
   }
   function setStatus(id, status) { return WaQueue.mark(_db, id, { status, error: null }); }
   function markSent(id) { return WaQueue.mark(_db, id, { status: 'sent', error: null, sentAt: firebase.firestore.FieldValue.serverTimestamp(), sentDate: DateUtil.today() }); }
-  function remove(id) { return _db.collection(WaQueue.COL_Q).doc(id).delete(); }
+  async function remove(id) {
+    const x = _live.find(i => i.id === id); if (!x) return;
+    try {
+      await WaQueue.toTrash(_db, [x], _who());
+      Toast.success(`🗑 ${L('trash_moved')}`);
+    } catch (e) { console.error(e); Toast.error(App.t('error_generic')); }
+  }
 
   function edit(id) {
     const x = _items.find(i => i.id === id); if (!x) return;
@@ -967,7 +1066,7 @@ const WaPage = (() => {
   }
 
   return { render, setTab, start, scanNow, setStatus, markSent, remove, edit,
-           toggleSel, selectAll, bulkStatus, bulkDelete, sendSelected, setFilter, clearFilters };
+           toggleSel, selectAll, bulkStatus, bulkDelete, restore, purge, bulkRestore, bulkPurge, sendSelected, setFilter, clearFilters };
 })();
 
 /* ═══════════════════════════════════════════════════ */

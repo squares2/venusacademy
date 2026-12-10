@@ -504,7 +504,7 @@ const Site = (() => {
     });
 
     watch('products', 'products', l => {
-      products = l;
+      products = l.filter(p => p.online !== false); // "Online" unticked in the admin app → not shown to customers
       Object.keys(cart).forEach(id => { if (!products.find(p => p.id === id)) delete cart[id]; });
       updateCartBadge();
     });
